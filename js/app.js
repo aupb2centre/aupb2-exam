@@ -1,0 +1,743 @@
+// AUPB2 Exam Centre – main application
+import { createDB, niceError } from "./db.js";
+import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent } from "./calc.js";
+import { parseList, seriesTo, boxOf } from "./serials.js";
+import { pdfPages, parseSeating, parseInvigilation, filterOurs, roomKey } from "./pdfparse.js";
+import * as R from "./reports.js";
+import { exportDayWorkbook, readDayWorkbook } from "./excel.js";
+
+const db = createDB(window.AUPB2_CONFIG);
+const A = { user: null, settings: {}, rooms: [], staff: [], boxes: [], days: [], dsDates: [], date: null, day: null, d: null,
+  model: null, view: "dashboard", allIssue: [], pdf: [], students: null, stab: "centre", users: null, busy: false };
+const $app = document.getElementById("app");
+const ROLE_NAME = { admin: "Centre Supdt (Admin)", deputy: "Deputy Centre Supdt", qp: "Question Paper Coordinator", as: "Answer Sheet Coordinator" };
+const DEFAULT_SETTINGS = { centreName: "AUPB2", block: "AUPB2", floorFilter: "Fourth Floor", centreOffice: "LT-412",
+  examName: "End Semester Examination", session: "", university: "Amity University Punjab, Mohali", boxSize: 250 };
+
+// ---------------------------------------------------------------- helpers
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const isMgr = () => A.user && ["admin", "deputy"].includes(A.user.role);
+const canQP = () => isMgr() || (A.user && A.user.role === "qp");
+const canAS = () => isMgr() || (A.user && A.user.role === "as");
+const locked = () => !!(A.day && A.day.locked);
+const dis = (ok) => (ok && !locked() ? "" : "disabled");
+const v = (x) => (x === null || x === undefined ? "" : x);
+const stCls = (s) => (!s ? "" : s === "OK" ? "ok" : /short|overlap|≠|Check|not|Not|missing|outside/.test(s) ? "bad" : "warn");
+const st = (s) => (s ? `<span class="st ${stCls(s)}">${esc(s)}</span>` : "");
+const toDateKey = (dmy) => { const [d, m, y] = String(dmy).split("."); return `${y}${m}${d}`; };
+const sortDates = (a) => [...new Set(a)].sort((x, y) => toDateKey(x).localeCompare(toDateKey(y)));
+function toast(msg, err = false) {
+  const t = document.createElement("div"); if (err) t.className = "err"; t.textContent = msg;
+  document.getElementById("toast").appendChild(t); setTimeout(() => t.remove(), err ? 7000 : 3000);
+}
+async function guard(fn) {
+  try { A.busy = true; return await fn(); } catch (e) { console.error(e); toast(niceError(e), true); } finally { A.busy = false; }
+}
+
+// ---------------------------------------------------------------- loading
+async function loadRefs() {
+  const s = await db.select("app_settings", { key: "centre" });
+  A.settings = { ...DEFAULT_SETTINGS, ...((s[0] && s[0].value) || {}) };
+  A.rooms = await db.select("rooms", {}, ["sort", "name"]);
+  A.staff = await db.select("staff", {}, "name");
+  A.boxes = await db.select("boxes", {}, "box_no");
+  A.days = await db.select("days");
+  const cs = await db.select("courses", { shift: "M" }).then((m) => db.select("courses", { shift: "E" }).then((e) => m.concat(e)));
+  A.coursesAll = cs; A.dsDates = sortDates(cs.map((c) => c.date));
+}
+async function loadDay() {
+  if (!A.date) { A.model = null; return; }
+  const m = { date: A.date };
+  const [day, courses, allocations, invigilations, qp, as, absentees, receiving, allIssue] = await Promise.all([
+    db.select("days", m), db.select("courses", m), db.select("allocations", m, "id"), db.select("invigilations", m, ["room", "slot"]),
+    db.select("qp_entries", m), db.select("as_issues", m), db.select("absentees", m, "id"), db.select("receiving", m), db.select("as_issues")]);
+  A.day = day[0] || null; A.allIssue = allIssue;
+  A.d = { date: A.date, day: A.day, masterRooms: A.rooms, courses, allocations, invigilations, qp, as, absentees, receiving, boxes: A.boxes, staff: A.staff };
+  const otherIssued = [];
+  for (const r of allIssue.filter((x) => x.date !== A.date)) {
+    const f = Number(r.series_from), t = seriesTo(f, Number(r.series_to));
+    if (f && t >= f) otherIssued.push({ date: r.date, shift: r.shift, room: r.room, from: f, to: t });
+    for (const k of ["separate", "replacement", "ufm"]) parseList(r[k]).intervals.forEach((iv) => otherIssued.push({ date: r.date, shift: r.shift, room: r.room, ...iv }));
+  }
+  A.d.otherIssued = otherIssued;
+  A.model = buildDay(A.d);
+}
+async function refresh() { await loadDay(); render(); }
+
+// ---------------------------------------------------------------- shell
+const NAV = [
+  ["dashboard", "Dashboard", () => true, "Day"], ["setup", "Day Setup (PDFs)", () => true],
+  ["qp", "Question Papers", () => canQP()], ["as", "Answer Sheets", () => canAS()], ["abs", "Absentees & UFM", () => canAS()],
+  ["recv", "Answer Sheet Receiving", () => canAS()], ["inv", "Invigilators", () => true],
+  ["reports", "Day Reports & Excel", () => true, "Reports"], ["summary", "Summary (all days)", () => true],
+  ["boxes", "Answer Sheet Boxes", () => canAS(), "Centre"], ["settings", "Settings & Users", () => isMgr()], ["account", "My Account", () => true],
+];
+function render() {
+  if (!A.user) return renderLogin();
+  const views = { dashboard: vDashboard, setup: vSetup, qp: vQP, as: vAS, abs: vAbs, recv: vRecv, inv: vInv, reports: vReports,
+    summary: vSummary, boxes: vBoxes, settings: vSettings, account: vAccount };
+  if (!NAV.find((n) => n[0] === A.view && n[2]())) A.view = "dashboard";
+  const dayOpts = sortDates(A.days.map((d) => d.date));
+  const y = window.scrollY;
+  $app.innerHTML = `
+  <div class="top">
+    <span class="brand">${esc(A.settings.centreName)} Exam Centre</span>
+    ${db.mode === "demo" ? '<span class="pill" style="background:#FFE7BA;color:#7A4B00">DEMO MODE</span>' : ""}
+    <select data-act="pickday" title="Exam day">
+      <option value="">— choose exam day —</option>
+      ${dayOpts.map((d) => `<option ${d === A.date ? "selected" : ""}>${d}</option>`).join("")}
+      ${isMgr() ? '<option value="__new">+ New exam day…</option>' : ""}
+    </select>
+    ${A.day && A.day.locked ? '<span class="pill lock">LOCKED</span>' : ""}
+    <select class="mnav" data-act="mnav">${NAV.filter((n) => n[2]()).map((n) => `<option value="${n[0]}" ${A.view === n[0] ? "selected" : ""}>${n[1]}</option>`).join("")}</select>
+    <span class="sp"></span>
+    <span class="who">${esc(A.user.full_name || A.user.username)} · ${ROLE_NAME[A.user.role]}</span>
+    <button class="small" data-act="logout">Sign out</button>
+  </div>
+  <div class="wrap">
+    <nav>${NAV.filter((n) => n[2]()).map((n) => (n[3] ? `<div class="grp">${n[3]}</div>` : "") +
+      `<a href="#${n[0]}" class="${A.view === n[0] ? "on" : ""}" data-act="go" data-v="${n[0]}">${n[1]}</a>`).join("")}</nav>
+    <main>${views[A.view]()}</main>
+  </div>`;
+  window.scrollTo(0, y);
+}
+const needDay = () => (A.date ? "" : `<div class="card">Choose an exam day at the top${isMgr() ? " (or “+ New exam day…”)" : ""}.</div>`);
+const lockBanner = () => (locked() ? `<div class="banner lock">This day is <b>locked</b> – nothing can be changed. ${isMgr() ? "Unlock it on Day Setup if a correction is needed." : ""}</div>` : "");
+
+// ---------------------------------------------------------------- login
+function renderLogin() {
+  $app.innerHTML = `<div class="login">
+    <h1>${esc(A.settings.centreName || "AUPB2")} Exam Centre</h1><p>Sign in to continue</p>
+    ${db.mode === "demo" ? '<div class="demo-note"><b>Demo mode</b> – data stays in this browser only. Users: <b>admin</b>, <b>deputy</b>, <b>qp</b>, <b>as</b> – password <b>demo</b>.</div>' : ""}
+    <form data-form="login"><label>Username</label><input name="u" autocomplete="username" required autofocus>
+    <label>Password</label><input name="p" type="password" autocomplete="current-password" required>
+    <button type="submit">Sign in</button></form></div>`;
+}
+
+// ---------------------------------------------------------------- dashboard
+function vDashboard() {
+  if (!A.date) return `<h2>Welcome</h2><p class="sub">${esc(A.settings.examName)}</p>${needDay()}
+    ${isMgr() && !A.dsDates.length ? '<div class="banner info">First time? Go to <b>Settings & Users</b> and import the datesheet (exam report), rooms and staff list.</div>' : ""}`;
+  const M = A.model;
+  const shiftCard = (sh) => {
+    const S = M.shifts[sh];
+    const stu = S.totals.atCentre, rooms = Object.keys(S.roomStudents).length, invN = Object.values(S.inv).reduce((a, x) => a + x.length, 0);
+    const iss = S.as.reduce((a, r) => a + r.totalIssued, 0), absN = S.abs.filter((x) => x.type === "Absent").length, ufm = S.abs.filter((x) => x.type === "UFM").length;
+    return `<h3>${SHIFT_NAME[sh]} – ${SHIFT_TIME[sh]}</h3><div class="grid">
+      <div class="stat"><b>${S.codes.length}</b><span>courses</span></div><div class="stat"><b>${stu}</b><span>students at centre</span></div>
+      <div class="stat"><b>${rooms}</b><span>rooms in use</span></div><div class="stat"><b>${invN}</b><span>invigilators</span></div>
+      <div class="stat"><b>${S.totals.received}</b><span>question papers received</span></div><div class="stat"><b>${iss}</b><span>answer sheets issued</span></div>
+      <div class="stat"><b>${absN}</b><span>absent</span></div><div class="stat"><b>${ufm}</b><span>UFM cases</span></div></div>`;
+  };
+  const mine = pending(A.day, M).filter((p) => isMgr() || p.who === A.user.role || p.who === undefined);
+  return `<h2>Dashboard – ${esc(A.date)}</h2><p class="sub">${esc(A.settings.examName)} · Rooms today: ${M.roomsUsed.map(esc).join(", ") || "none yet"}</p>
+    ${lockBanner()}
+    <div class="card"><b>Still to do</b>${mine.length ? `<ul class="pend">${mine.map((p) => `<li>${esc(p.text)}</li>`).join("")}</ul>` : '<p class="muted">Nothing pending for you.</p>'}</div>
+    ${SHIFTS.map(shiftCard).join("")}`;
+}
+
+// ---------------------------------------------------------------- day setup (PDFs)
+function vSetup() {
+  if (!A.date) return `<h2>Day Setup</h2>${needDay()}`;
+  const mgr = isMgr();
+  const roomsUsed = A.model.roomsUsed;
+  const pdfCards = A.pdf.map((p, i) => `<div class="card"><b>${esc(p.file)}</b> – ${p.type === "seat" ? "Seating plan" : p.type === "inv" ? "Invigilation duties" : "Not recognised"}
+     ${p.type ? ` · date <b>${esc(p.date || "?")}</b> · shift <b>${p.shift ? SHIFT_NAME[p.shift] : "?"}</b> · rows in PDF: ${p.total} · <b>for our rooms: ${p.ours.length}</b>${p.type === "seat" ? ` (${p.ours.reduce((a, x) => a + x.students, 0)} students)` : ""}` : ""}
+     ${p.warn.map((w) => `<div class="st warn">${esc(w)}</div>`).join("")}
+     ${p.type && p.ours.length ? `<div class="tw" style="max-height:240px;overflow:auto;margin-top:6px"><table class="t"><tr>${p.type === "seat" ? "<th>Room</th><th>Course</th><th>Program</th><th>Type</th><th>Enrolment from – to</th><th>Students</th>" : "<th>Room</th><th>Staff code</th><th>Name</th><th>Institute</th><th>Mobile</th>"}</tr>
+       ${p.ours.map((r) => p.type === "seat" ? `<tr><td>${esc(r.room)}</td><td>${esc(r.course)}</td><td>${esc(r.program)}</td><td>${esc(r.examType)}</td><td class="mono">${esc(r.enrolFrom)} – ${esc(r.enrolTo)}</td><td class="n">${r.students}</td></tr>`
+         : `<tr><td>${esc(r.room)}</td><td>${esc(r.code)}</td><td>${esc(r.name)}</td><td>${esc(r.inst)}</td><td>${esc(r.mobile)}</td></tr>`).join("")}</table></div>
+       <div class="row" style="margin-top:8px"><button data-act="pdfsave" data-i="${i}" ${dis(mgr)}>Save to ${esc(A.date)} – ${p.shift ? SHIFT_NAME[p.shift] : "?"}</button>
+       <span class="help">Replaces the ${p.type === "seat" ? "seating" : "invigilators"} of that shift.</span></div>` : ""}</div>`).join("");
+  const allocTable = (sh) => {
+    const rows = A.d.allocations.filter((a) => a.shift === sh);
+    return `<h3>${SHIFT_NAME[sh]} – seating (${rows.reduce((a, x) => a + (Number(x.students) || 0), 0)} students)</h3>
+    <div class="tw"><table class="t"><tr><th>Room</th><th>Course</th><th>Program</th><th>Type</th><th>Enrolment from</th><th>to</th><th>Students</th><th></th></tr>
+    ${rows.map((a) => `<tr>
+      <td><select data-t="allocations" data-id="${a.id}" data-f="room" ${dis(mgr)}>${A.rooms.map((r) => `<option ${r.name === a.room ? "selected" : ""}>${esc(r.name)}</option>`).join("")}${A.rooms.some((r) => r.name === a.room) ? "" : `<option selected>${esc(a.room)}</option>`}</select></td>
+      <td><input data-t="allocations" data-id="${a.id}" data-f="course_code" value="${esc(a.course_code)}" ${dis(mgr)}></td>
+      <td><input class="wide" data-t="allocations" data-id="${a.id}" data-f="program" value="${esc(a.program)}" ${dis(mgr)}></td>
+      <td><select data-t="allocations" data-id="${a.id}" data-f="exam_type" ${dis(mgr)}>${["Regular", "Back Paper"].map((t) => `<option ${t === a.exam_type ? "selected" : ""}>${t}</option>`).join("")}</select></td>
+      <td><input class="ser" data-t="allocations" data-id="${a.id}" data-f="enrol_from" value="${esc(a.enrol_from)}" ${dis(mgr)}></td>
+      <td><input class="ser" data-t="allocations" data-id="${a.id}" data-f="enrol_to" value="${esc(a.enrol_to)}" ${dis(mgr)}></td>
+      <td><input class="num" type="number" min="0" data-t="allocations" data-id="${a.id}" data-f="students" data-num value="${v(a.students)}" ${dis(mgr)}></td>
+      <td><button class="small sec" data-act="delrow" data-t="allocations" data-id="${a.id}" ${dis(mgr)}>✕</button></td></tr>`).join("")}
+    </table></div>${mgr && !locked() ? `<button class="small sec" style="margin-top:6px" data-act="addalloc" data-sh="${sh}">+ Add seating row</button>` : ""}`;
+  };
+  return `<h2>Day Setup – ${esc(A.date)}</h2><p class="sub">Load the seating plan and invigilation duties PDFs. Only rows for our rooms${A.settings.floorFilter ? " on the " + esc(A.settings.floorFilter) : ""} are kept.</p>
+   ${lockBanner()}
+   ${mgr ? `<div class="card"><div class="row"><b>Day status:</b> ${A.day && A.day.locked ? `<span class="pill lock">Locked by ${esc(A.day.locked_by || "")}</span> <button data-act="lock" data-on="0" class="sec">Unlock day</button>` : '<span class="pill">Open</span> <button data-act="lock" data-on="1">Lock day (no more changes)</button>'}</div></div>` : ""}
+   ${mgr && !locked() ? `<div class="card"><div class="drop"><b>Choose PDF files</b> (seating plan and/or invigilation duties, morning or evening – several at once is fine)<br><br>
+     <input type="file" accept="application/pdf" multiple data-act="pdfpick"></div></div>${pdfCards}` : ""}
+   <div class="card"><b>Rooms used today</b> <span class="help">(order = column order on all sheets)</span><div class="row" style="margin-top:6px">
+     ${A.rooms.map((r) => `<label><input type="checkbox" data-act="roomtoggle" data-room="${esc(r.name)}" ${roomsUsed.includes(r.name) ? "checked" : ""} ${dis(mgr)}> ${esc(r.name)}</label>`).join("")}
+     ${mgr && !locked() ? '<button class="small sec" data-act="roomsauto">Use rooms from the seating plan</button>' : ""}</div></div>
+   ${SHIFTS.map(allocTable).join("")}`;
+}
+
+async function readPDF(file) {
+  const pdfjs = await import("./vendor/pdf.min.mjs");
+  pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.mjs", import.meta.url).href;
+  const pages = await pdfPages(pdfjs, new Uint8Array(await file.arrayBuffer()));
+  const text = pages.flat().map((i) => i.str).join(" ");
+  const roomsList = A.rooms.map((r) => r.name);
+  if (/Seating Plan/i.test(text) || /Course Code/i.test(text)) {
+    const s = parseSeating(pages); const ours = filterOurs(s.lines, roomsList, A.settings.floorFilter);
+    const warn = [...s.warnings]; if (s.date && s.date !== A.date) warn.push(`This PDF is for ${s.date}, not ${A.date}.`);
+    if (!ours.length) warn.push("No rows for our rooms in this PDF.");
+    return { file: file.name, type: "seat", date: s.date, shift: s.shift, total: s.lines.length, ours, warn };
+  }
+  if (/Invigilator/i.test(text)) {
+    const s = parseInvigilation(pages); const ours = filterOurs(s.rows, roomsList, A.settings.floorFilter);
+    const warn = [...s.warnings]; if (s.date && s.date !== A.date) warn.push(`This PDF is for ${s.date}, not ${A.date}.`);
+    if (!ours.length) warn.push("No rows for our rooms in this PDF.");
+    return { file: file.name, type: "inv", date: s.date, shift: s.shift, total: s.rows.length, ours, warn };
+  }
+  return { file: file.name, type: "", total: 0, ours: [], warn: ["This PDF is not a seating plan or an invigilation duty list."] };
+}
+async function savePDF(p) {
+  const sh = p.shift; if (!sh) throw new Error("Shift not found in the PDF.");
+  if (p.type === "seat") {
+    await db.remove("allocations", { date: A.date, shift: sh });
+    await db.insert("allocations", p.ours.map((r) => ({ date: A.date, shift: sh, room: r.room, course_code: r.course, program: r.program,
+      exam_type: r.examType, enrol_from: r.enrolFrom, enrol_to: r.enrolTo, students: r.students, source: "pdf" })));
+    await ensureDayRooms(p.ours.map((r) => r.room));
+  } else {
+    await db.remove("invigilations", { date: A.date, shift: sh });
+    const slot = {};
+    await db.insert("invigilations", p.ours.map((r) => ({ date: A.date, shift: sh, room: r.room, slot: (slot[r.room] = (slot[r.room] || 0) + 1),
+      staff_code: r.code, staff_name: r.name })));
+    const known = new Set(A.staff.map((s) => s.code));
+    const add = p.ours.filter((r) => r.code && !known.has(r.code)).map((r) => ({ code: r.code, name: r.name, department: r.inst, mobile: r.mobile, email: r.email, source: "pdf" }));
+    if (add.length) { await db.upsert("staff", add); A.staff = await db.select("staff", {}, "name"); toast(`${add.length} new invigilator(s) added to the staff list.`); }
+  }
+  toast("Saved.");
+}
+async function ensureDayRooms(extra) {
+  const cur = (A.day && A.day.rooms && A.day.rooms.length) ? A.day.rooms : [];
+  const order = A.rooms.map((r) => r.name);
+  const set = new Set([...cur, ...extra]);
+  const rooms = order.filter((r) => set.has(r)).concat([...set].filter((r) => !order.includes(r)));
+  await db.upsert("days", [{ date: A.date, rooms }]);
+}
+
+// ---------------------------------------------------------------- question papers
+function vQP() {
+  if (!A.date) return `<h2>Question Papers</h2>${needDay()}`;
+  const ok = canQP();
+  const tbl = (sh) => {
+    const S = A.model.shifts[sh];
+    if (!S.codes.length) return `<h3>${SHIFT_NAME[sh]}</h3><p class="muted">No seating plan loaded for this shift.</p>`;
+    const T = S.totals;
+    return `<h3>${SHIFT_NAME[sh]} – ${SHIFT_TIME[sh]}</h3><div class="tw"><table class="t"><tr><th>Course</th><th>Course name</th><th>Students in rooms</th><th>Rooms</th>
+      <th>QP received from COE</th><th>QP received back</th><th>Paper ID</th><th>Remarks</th><th>Unused</th><th>Sent with ans. sheets (max 5)</th><th>In file for COE (max 2)</th><th>Submitted to COE</th><th>Status</th></tr>
+      ${S.qp.map((q) => { const k = esc(JSON.stringify({ date: A.date, shift: sh, course_code: q.code }));
+        return `<tr><td><b>${esc(q.code)}</b></td><td>${esc(q.name)}</td><td class="n">${q.atCentre}</td><td class="help">${Object.entries(q.rooms).map(([r, n]) => `${esc(r)}: ${n}`).join(", ")}</td>
+        <td><input class="num" type="number" min="0" data-t="qp_entries" data-k="${k}" data-f="received" data-num value="${v(q.received)}" ${dis(ok)}></td>
+        <td><input class="num" type="number" min="0" data-t="qp_entries" data-k="${k}" data-f="received_back" data-num value="${v(q.back)}" ${dis(ok)}></td>
+        <td><input data-t="qp_entries" data-k="${k}" data-f="paper_id" value="${esc(q.paperId)}" ${dis(ok)}></td>
+        <td><input data-t="qp_entries" data-k="${k}" data-f="remarks" value="${esc(q.remarks)}" ${dis(ok)}></td>
+        <td class="n">${v(q.unused)}</td><td class="n">${v(q.sent)}</td><td class="n">${v(q.file)}</td><td class="n">${v(q.submitted)}</td><td>${st(q.status)}</td></tr>`; }).join("")}
+      <tr class="tot"><td colspan="2">Total</td><td class="n">${T.atCentre}</td><td></td><td class="n">${T.received}</td><td class="n">${T.back}</td><td></td><td></td>
+      <td class="n">${T.unused}</td><td class="n">${T.sent}</td><td class="n">${T.file}</td><td class="n">${T.submitted}</td><td></td></tr></table></div>`;
+  };
+  return `<h2>Question Papers – ${esc(A.date)}</h2><p class="sub">Type the yellow cells. Sent with answer sheets (max 5) and in file for COE (max 2) are calculated and reduced automatically when fewer copies are left.</p>${lockBanner()}${SHIFTS.map(tbl).join("")}`;
+}
+
+// ---------------------------------------------------------------- answer sheets
+function nextFreeSerial() {
+  const ivs = [];
+  for (const r of A.allIssue.filter((x) => x.date !== A.date).concat(A.d.as)) {
+    const f = Number(r.series_from), t = seriesTo(f, Number(r.series_to)); if (f && t >= f) ivs.push(t);
+    for (const k of ["separate", "replacement", "ufm"]) parseList(r[k]).intervals.forEach((iv) => ivs.push(iv.to));
+  }
+  const boxes = A.boxes.filter((b) => b.serial_from && b.serial_to).sort((a, b) => a.serial_from - b.serial_from);
+  if (!boxes.length) return null;
+  const last = ivs.length ? Math.max(...ivs) : 0;
+  for (const b of boxes) { if (last < b.serial_from) return Number(b.serial_from); if (last < b.serial_to) return last + 1; }
+  return null;
+}
+function vAS() {
+  if (!A.date) return `<h2>Answer Sheets</h2>${needDay()}`;
+  const ok = canAS();
+  const HINT = "commas, hyphen ranges; short forms ok";
+  const tbl = (sh) => {
+    const S = A.model.shifts[sh];
+    const rows = S.as.filter((r) => r.students || Object.values(r.raw).some((x) => x));
+    if (!rows.length) return `<h3>${SHIFT_NAME[sh]}</h3><p class="muted">No rooms with students in this shift.</p>`;
+    return `<h3>${SHIFT_NAME[sh]} – ${SHIFT_TIME[sh]}</h3><div class="tw"><table class="t"><tr><th>Room</th><th>Students</th><th>Serial from</th><th>Serial to</th><th></th><th>Series</th><th>Box</th>
+      <th>Separate serials</th><th>Total issued</th><th>Blank returned (serials)</th><th>Damaged (serials)</th><th>Replacement (serials)</th><th>UFM / other (serials)</th><th>Net used</th><th>Status</th></tr>
+      ${rows.map((r) => { const k = esc(JSON.stringify({ date: A.date, shift: sh, room: r.room })); const e = r.raw;
+        const L = (f) => `<input class="ser" title="${HINT}" data-t="as_issues" data-k="${k}" data-f="${f}" value="${esc(e[f])}" ${dis(ok)}>`;
+        return `<tr><td><b>${esc(r.room)}</b></td><td class="n">${r.students}</td>
+        <td><input class="ser" type="number" data-t="as_issues" data-k="${k}" data-f="series_from" data-num value="${v(e.series_from)}" ${dis(ok)}></td>
+        <td><input class="ser" type="number" data-t="as_issues" data-k="${k}" data-f="series_to" data-num value="${v(e.series_to)}" ${dis(ok)}></td>
+        <td>${ok && !locked() && !e.series_from && r.students ? `<button class="small sec" data-act="suggest" data-sh="${sh}" data-room="${esc(r.room)}" data-n="${r.students}" title="Continue from the next unused serial">Suggest</button>` : ""}</td>
+        <td class="n">${r.seriesCount || ""}</td><td class="help">${esc(r.seriesBoxes)}</td>
+        <td>${L("separate")}<div class="help">${r.lists.separate.count ? r.lists.separate.count + " · " + esc(r.separateBoxes) : ""}</div></td>
+        <td class="n"><b>${r.totalIssued || ""}</b></td>
+        <td>${L("blank")}<div class="help">${r.lists.blank.count || ""}</div></td><td>${L("damaged")}<div class="help">${r.lists.damaged.count || ""}</div></td>
+        <td>${L("replacement")}<div class="help">${r.lists.replacement.count ? r.lists.replacement.count + " · " + esc(r.replacementBoxes) : ""}</div></td>
+        <td>${L("ufm")}<div class="help">${r.lists.ufm.count || ""}</div></td><td class="n">${r.net || ""}</td><td>${st(r.status)}</td></tr>`; }).join("")}
+      </table></div>`;
+  };
+  const nf = nextFreeSerial();
+  return `<h2>Answer Sheets – ${esc(A.date)}</h2><p class="sub">Serial lists: separate numbers with commas, use a hyphen for a run, short forms are expanded (47260001253-1254 · 47260000160, 280).
+    ${nf ? `Next unused serial: <b>${nf}</b> (Box ${boxOf(nf, A.boxes)}).` : A.boxes.length ? "" : "<b>No boxes entered yet</b> – add them under Answer Sheet Boxes."}</p>${lockBanner()}${SHIFTS.map(tbl).join("")}`;
+}
+
+// ---------------------------------------------------------------- invigilators
+function vInv() {
+  if (!A.date) return `<h2>Invigilators</h2>${needDay()}`;
+  const mgr = isMgr();
+  const tbl = (sh) => {
+    const rows = A.d.invigilations.filter((i) => i.shift === sh).sort((a, b) => A.model.roomsUsed.indexOf(a.room) - A.model.roomsUsed.indexOf(b.room) || a.slot - b.slot);
+    const codes = rows.map((r) => r.staff_code);
+    return `<h3>${SHIFT_NAME[sh]} – ${rows.length} invigilator(s)</h3><div class="tw"><table class="t"><tr><th>Room</th><th>Staff code</th><th>Name</th><th>Department</th><th>Check</th><th></th></tr>
+      ${rows.map((i) => { const s = A.staff.find((x) => x.code === i.staff_code); const dup = codes.filter((c) => c && c === i.staff_code).length > 1;
+        return `<tr><td><select data-t="invigilations" data-id="${i.id}" data-f="room" ${dis(mgr)}>${A.model.roomsUsed.concat(A.model.roomsUsed.includes(i.room) ? [] : [i.room]).map((r) => `<option ${r === i.room ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></td>
+        <td><input list="staffcodes" data-t="invigilations" data-id="${i.id}" data-f="staff_code" value="${esc(i.staff_code)}" ${dis(mgr)}></td>
+        <td>${esc(s ? s.name : i.staff_name)}</td><td>${esc(s ? s.department : "")}</td>
+        <td>${dup ? st("Same staff twice in this shift") : s ? st("OK") : st("Not in staff list")}</td>
+        <td><button class="small sec" data-act="delrow" data-t="invigilations" data-id="${i.id}" ${dis(mgr)}>✕</button></td></tr>`; }).join("")}
+      </table></div>${mgr && !locked() ? `<button class="small sec" style="margin-top:6px" data-act="addinv" data-sh="${sh}">+ Add invigilator</button>` : ""}`;
+  };
+  return `<h2>Invigilators – ${esc(A.date)}</h2><p class="sub">Filled from the invigilation duties PDF (Day Setup). Type a staff code to change a person; the name and department come from the staff list.</p>
+    ${lockBanner()}<datalist id="staffcodes">${A.staff.map((s) => `<option value="${esc(s.code)}">${esc(s.name)}</option>`).join("")}</datalist>${SHIFTS.map(tbl).join("")}`;
+}
+
+// ---------------------------------------------------------------- absentees
+function vAbs() {
+  if (!A.date) return `<h2>Absentees & UFM</h2>${needDay()}`;
+  const ok = canAS() && !locked();
+  const rows = A.d.absentees.slice().sort((a, b) => a.shift.localeCompare(b.shift) || a.id - b.id);
+  const f = A.absForm || { shift: "M", type: "Absent" };
+  const progs = [...new Set(A.d.allocations.filter((a) => a.shift === f.shift && a.room === f.room && a.course_code === f.course).map((a) => a.program))];
+  return `<h2>Absentees & UFM – ${esc(A.date)}</h2><p class="sub">Type the enrollment number – name, course, room and program are filled from the datesheet and the seating plan.</p>${lockBanner()}
+    ${ok ? `<div class="card"><form data-form="abs"><div class="row">
+      <button type="submit" style="display:none"></button><label>Shift <select name="shift" data-act="absf">${SHIFTS.map((s) => `<option value="${s}" ${f.shift === s ? "selected" : ""}>${SHIFT_NAME[s]}</option>`).join("")}</select></label>
+      <label>Type <select name="type">${["Absent", "UFM"].map((t) => `<option ${f.type === t ? "selected" : ""}>${t}</option>`).join("")}</select></label>
+      <label>Enrollment no. <input name="enrollment" value="${esc(f.enrollment || "")}" data-act="absenrol" style="min-width:170px" required ${f.looked ? "" : "autofocus"}></label>
+      <button type="button" class="sec" data-act="abslookup">Look up</button></div>
+      ${f.looked ? `<div class="row" style="margin-top:8px">
+        <span>${f.student ? `<b>${esc(f.student.name)}</b> · ${esc(f.student.course_code)} · ${esc(f.student.program)}` : '<span class="st warn">Not found in the datesheet for this date and shift – fill course and room yourself.</span>'}</span></div>
+        <div class="row" style="margin-top:8px">
+        <label>Course <input name="course" value="${esc(f.course || "")}" required></label>
+        <label>Room <select name="room">${A.model.roomsUsed.map((r) => `<option ${r === f.room ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></label>
+        <label>Program <select name="program">${(progs.length ? progs : [f.program || ""]).map((p) => `<option ${p === f.program ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></label>
+        <label>OMR serial (UFM) <input name="omr_serial" value="${esc(f.omr_serial || "")}"></label>
+        <label>Remarks <input name="remarks" value="${esc(f.remarks || "")}"></label>
+        <button type="submit">Add</button></div>` : ""}</form></div>` : ""}
+    <div class="tw"><table class="t"><tr><th>Shift</th><th>Type</th><th>Enrollment</th><th>Name</th><th>Course</th><th>Program</th><th>Room</th><th>OMR serial</th><th>Remarks</th><th></th></tr>
+    ${rows.map((a) => `<tr><td>${SHIFT_NAME[a.shift]}</td><td>${esc(a.type)}</td><td class="mono">${esc(a.enrollment)}</td><td>${esc(a.student_name)}</td><td>${esc(a.course_code)}</td>
+      <td>${esc(a.program)}</td><td>${esc(a.room)}</td><td>${esc(a.omr_serial)}</td><td>${esc(a.remarks)}</td>
+      <td><button class="small sec" data-act="delrow" data-t="absentees" data-id="${a.id}" ${dis(canAS())}>✕</button></td></tr>`).join("")}
+    </table></div><p class="help">Absent: ${rows.filter((r) => r.type === "Absent").length} · UFM: ${rows.filter((r) => r.type === "UFM").length}</p>`;
+}
+async function absLookup(form) {
+  const fd = Object.fromEntries(new FormData(form));
+  await dayStudents();
+  const e = String(fd.enrollment || "").trim().toUpperCase();
+  const s = A.students.rows.find((x) => x.shift === fd.shift && String(x.enrollment).toUpperCase() === e);
+  const allocs = A.d.allocations.filter((a) => a.shift === fd.shift);
+  const loc = locateStudent(e, s ? s.course_code : null, allocs) || locateStudent(e, null, allocs);
+  A.absForm = { ...fd, enrollment: e, looked: true, student: s || null, course: s ? s.course_code : loc ? loc.course_code : "",
+    room: loc ? loc.room : A.model.roomsUsed[0], program: loc ? loc.program : "" };
+  render();
+}
+
+// ---------------------------------------------------------------- receiving
+function vRecv() {
+  if (!A.date) return `<h2>Answer Sheet Receiving</h2>${needDay()}`;
+  const ok = canAS();
+  const tbl = (sh) => {
+    const S = A.model.shifts[sh];
+    if (!S.recv.length) return `<h3>${SHIFT_NAME[sh]}</h3><p class="muted">No seating plan loaded for this shift.</p>`;
+    return `<h3>${SHIFT_NAME[sh]} – ${SHIFT_TIME[sh]}</h3><div class="tw"><table class="t"><tr><th>Room</th><th>Course</th><th>Program</th><th>Total students</th><th>Absent</th><th>Present</th><th>UMC</th><th>Answer sheets received</th><th>Status</th></tr>
+      ${S.recv.map((r) => { const k = esc(JSON.stringify({ date: A.date, shift: sh, room: r.room, course_code: r.course, program: r.program }));
+        return `<tr><td>${esc(r.room)}</td><td>${esc(r.course)}</td><td>${esc(r.program)}</td><td class="n">${r.total}</td><td class="n">${r.absent}</td><td class="n">${r.present}</td><td class="n">${r.umc}</td>
+        <td><input class="num" type="number" min="0" data-t="receiving" data-k="${k}" data-f="received" data-num value="${v(r.received)}" ${dis(ok)}></td><td>${st(r.status)}</td></tr>`; }).join("")}
+      <tr class="tot"><td colspan="3">Total</td><td class="n">${S.recv.reduce((a, r) => a + r.total, 0)}</td><td class="n">${S.recv.reduce((a, r) => a + r.absent, 0)}</td>
+      <td class="n">${S.recv.reduce((a, r) => a + r.present, 0)}</td><td class="n">${S.recv.reduce((a, r) => a + r.umc, 0)}</td><td class="n">${S.recv.reduce((a, r) => a + (r.received || 0), 0)}</td><td></td></tr></table></div>`;
+  };
+  return `<h2>Answer Sheet Receiving – ${esc(A.date)}</h2><p class="sub">Rows come from the seating plan (room × course × program). Absent and UMC are counted from Absentees & UFM.</p>${lockBanner()}${SHIFTS.map(tbl).join("")}`;
+}
+
+// ---------------------------------------------------------------- boxes
+function boxUsage() {
+  const iss = [], blank = [];
+  for (const r of A.allIssue) {
+    const f = Number(r.series_from), t = seriesTo(f, Number(r.series_to)); if (f && t >= f) iss.push({ from: f, to: t });
+    for (const k of ["separate", "replacement", "ufm"]) iss.push(...parseList(r[k]).intervals);
+    blank.push(...parseList(r.blank).intervals);
+  }
+  const ov = (b, list) => list.reduce((a, iv) => a + Math.max(0, Math.min(iv.to, b.serial_to) - Math.max(iv.from, b.serial_from) + 1), 0);
+  return A.boxes.map((b) => { const n = b.serial_from && b.serial_to ? b.serial_to - b.serial_from + 1 : 0; const i = ov(b, iss), bl = ov(b, blank);
+    return { ...b, sheets: n, issued: i, blank: bl, net: i - bl, balance: n - i + bl }; });
+}
+function vBoxes() {
+  const ok = canAS();
+  const U = boxUsage();
+  return `<h2>Answer Sheet Boxes</h2><p class="sub">One row per box received. Used on all days for box numbers and the next unused serial.</p>
+   <div class="tw"><table class="t"><tr><th>Box no.</th><th>Date received</th><th>Serial from</th><th>Serial to</th><th>Sheets</th><th>Issued (all days)</th><th>Blank returned</th><th>Balance</th><th>Remarks</th><th></th></tr>
+   ${U.map((b) => { const k = esc(JSON.stringify({ box_no: b.box_no }));
+     return `<tr><td><b>Box ${b.box_no}</b></td><td><input type="date" data-t="boxes" data-k="${k}" data-f="received_on" value="${v(b.received_on)}" ${ok ? "" : "disabled"}></td>
+     <td><input class="ser" type="number" data-t="boxes" data-k="${k}" data-f="serial_from" data-num value="${v(b.serial_from)}" ${ok ? "" : "disabled"}></td>
+     <td><input class="ser" type="number" data-t="boxes" data-k="${k}" data-f="serial_to" data-num value="${v(b.serial_to)}" ${ok ? "" : "disabled"}></td>
+     <td class="n">${b.sheets}${b.sheets && b.sheets !== Number(A.settings.boxSize) ? ` <span class="st warn">not ${A.settings.boxSize}</span>` : ""}</td>
+     <td class="n">${b.issued}</td><td class="n">${b.blank}</td><td class="n">${b.balance < 0 ? `<span class="st bad">${b.balance} over-issued</span>` : b.balance}</td>
+     <td><input data-t="boxes" data-k="${k}" data-f="remarks" value="${esc(b.remarks)}" ${ok ? "" : "disabled"}></td>
+     <td><button class="small sec" data-act="delbox" data-box="${b.box_no}" ${ok ? "" : "disabled"}>✕</button></td></tr>`; }).join("")}
+   <tr class="tot"><td colspan="4">Total (${U.length} boxes)</td><td class="n">${U.reduce((a, b) => a + b.sheets, 0)}</td><td class="n">${U.reduce((a, b) => a + b.issued, 0)}</td>
+   <td class="n">${U.reduce((a, b) => a + b.blank, 0)}</td><td class="n">${U.reduce((a, b) => a + b.balance, 0)}</td><td colspan="2"></td></tr></table></div>
+   ${ok ? `<div class="card" style="margin-top:12px"><form data-form="box" class="row"><b>Add box:</b>
+     <label>Box no. <input name="box_no" type="number" min="1" required style="width:80px"></label>
+     <label>Serial from <input name="serial_from" type="number" required></label><label>Serial to <input name="serial_to" type="number"></label>
+     <label>Date <input name="received_on" type="date"></label><button type="submit">Add</button>
+     <span class="help">“Serial to” empty = from + ${A.settings.boxSize - 1}</span></form></div>` : ""}`;
+}
+
+// ---------------------------------------------------------------- reports
+function vReports() {
+  if (!A.date) return `<h2>Day Reports</h2>${needDay()}`;
+  const b = (id, name, show = true) => (show ? `<button class="sec" data-act="report" data-r="${id}">${name}</button>` : "");
+  return `<h2>Day Reports – ${esc(A.date)}</h2><p class="sub">Each report opens as a print preview in your formats. Press <b>Print</b> (or save as PDF). Morning and Evening are on separate pages.</p>
+   <div class="card"><b>Question papers</b><div class="row" style="margin-top:8px">${b("qproom", "Room-wise Question Paper", canQP())}${b("ho", "Question Paper Handover to COE", canQP())}${b("qpp", "Question Paper Performa", canQP())}</div></div>
+   <div class="card"><b>Answer sheets</b><div class="row" style="margin-top:8px">${b("asreg", "Answer Sheet Issuing Register", canAS())}${b("omr", "OMR Sheet Record", canAS())}${b("rcvp", "Answer Sheet Receiving Performa", canAS())}${b("absl", "Absentee & UFM Record", canAS())}</div></div>
+   <div class="card"><b>Invigilators</b><div class="row" style="margin-top:8px">${b("invr", "Invigilator Record")}</div></div>
+   ${isMgr() ? `<div class="card"><b>Excel day workbook</b> <span class="help">– the same workbook as before, filled with today's data. Keep it as the offline back-up; if the internet fails, continue in it and import it later.</span>
+     <div class="row" style="margin-top:8px"><button data-act="xlsout">Download Excel day workbook</button>
+     <label class="btn sec" style="background:#fff;color:var(--navy);border:1px solid var(--line)">Import an Excel day workbook… <input type="file" accept=".xlsx" data-act="xlsin" style="display:none"></label></div></div>` : ""}`;
+}
+function ctxDay() { return { s: A.settings, date: A.date, day: A.day, m: A.model, d: A.d, staff: A.staff, rooms: A.rooms }; }
+function openReport(html, landscape = true) {
+  let ps = document.getElementById("pagestyle");
+  if (!ps) { ps = document.createElement("style"); ps.id = "pagestyle"; document.head.appendChild(ps); }
+  ps.textContent = `@page { size: A4 ${landscape ? "landscape" : "portrait"}; margin: 9mm; }`;
+  const m = document.createElement("div"); m.className = "modal";
+  m.innerHTML = `<div class="box"><div class="row noprint" style="margin-bottom:10px"><button data-act="doprint">Print</button><button class="sec" data-act="closerep">Close</button>
+    <span class="help">Tip: choose “Save as PDF” as printer to keep a PDF copy.</span></div>
+    <div class="preview"><div class="page rep" style="width:${landscape ? "277mm" : "190mm"}">${html}</div></div></div>`;
+  document.body.appendChild(m);
+}
+
+// ---------------------------------------------------------------- summary (all days)
+async function loadAll() {
+  const [days, allocations, qp, as, absentees, receiving, invigilations] = await Promise.all(["days", "allocations", "qp_entries", "as_issues", "absentees", "receiving", "invigilations"].map((t) => db.select(t)));
+  const dates = sortDates(days.map((d) => d.date).concat(allocations.map((a) => a.date)));
+  const models = dates.map((date) => buildDay({ date, day: days.find((d) => d.date === date), masterRooms: A.rooms,
+    courses: A.coursesAll.filter((c) => c.date === date), allocations: allocations.filter((x) => x.date === date), invigilations: invigilations.filter((x) => x.date === date),
+    qp: qp.filter((x) => x.date === date), as: as.filter((x) => x.date === date), absentees: absentees.filter((x) => x.date === date),
+    receiving: receiving.filter((x) => x.date === date), boxes: A.boxes, staff: A.staff,
+    otherIssued: [] }));
+  // cross-day overlaps
+  const all = models.flatMap((m) => m.issuedAll);
+  for (const m of models) for (const sh of SHIFTS) for (const r of m.shifts[sh].as)
+    r.crossDay = [...new Set(all.filter((x) => x.date !== m.date && r.issued.some((iv) => Math.min(iv.to, x.to) >= Math.max(iv.from, x.from))).map((x) => `${x.date} ${SHIFT_NAME[x.shift]} ${x.room}`))];
+  return { s: A.settings, models, boxes: boxUsage(), staff: A.staff };
+}
+function vSummary() {
+  const b = (id, name, show = true) => (show ? `<button class="sec" data-act="sumrep" data-r="${id}">${name}</button>` : "");
+  return `<h2>Summary – all exam days</h2><p class="sub">Final reports built from every day entered so far.</p>
+   <div class="card"><b>Question papers</b><div class="row" style="margin-top:8px">${b("s_ho", "Question Paper Handover Report (for COE)", canQP())}${b("s_qpreg", "QP Handover Register (all days)", canQP())}${b("s_qpp", "QP Performa (all days)", canQP())}</div></div>
+   <div class="card"><b>Answer sheets</b><div class="row" style="margin-top:8px">${b("s_cons", "Daily Consumption of Answer-Books", canAS())}${b("s_issue", "OMR Issue Register (with cross-day check)", canAS())}${b("s_box", "Box Balance", canAS())}${b("s_fwd", "Forwarding Memo (course & program-wise)", canAS())}${b("s_abs", "Absentees & UFM (all days)", canAS())}</div></div>
+   <div class="card"><b>Invigilators</b><div class="row" style="margin-top:8px">${b("s_duty", "Invigilator Duty Summary")}</div></div>`;
+}
+
+// ---------------------------------------------------------------- settings
+function vSettings() {
+  const tabs = [["centre", "Centre"], ["rooms", "Rooms"], ["staff", "Staff list"], ["datesheet", "Datesheet"], ["users", "Users"], ["log", "Activity log"], ["data", "Delete data"]];
+  const T = A.stab;
+  let body = "";
+  if (T === "centre") {
+    const S = A.settings;
+    const f = (k, label, help = "") => `<label style="display:block;margin:8px 0"><b>${label}</b><br><input name="${k}" value="${esc(S[k])}" style="width:100%;max-width:520px;padding:6px">${help ? `<div class="help">${help}</div>` : ""}</label>`;
+    body = `<form data-form="settings" class="card">${f("centreName", "Exam centre name")}${f("block", "Block")}${f("floorFilter", "Floor of our rooms (as printed in the PDFs)", "Only PDF rows on this floor and in our room list are used. Leave empty to use the room list only.")}
+      ${f("centreOffice", "Centre office room")}${f("university", "University")}${f("examName", "Examination name")}${f("session", "Session (e.g. ESE (2026-2027 Odd Semester))")}${f("boxSize", "Answer sheets per box")}
+      <button type="submit">Save</button></form>`;
+  } else if (T === "rooms") {
+    body = `<div class="tw"><table class="t"><tr><th>Order</th><th>Room</th><th>Floor</th><th>Rows</th><th>Columns</th><th>Capacity</th><th>Remarks</th><th></th></tr>
+      ${A.rooms.map((r) => { const k = esc(JSON.stringify({ name: r.name }));
+        return `<tr><td><input class="num" type="number" data-t="rooms" data-k="${k}" data-f="sort" data-num value="${v(r.sort)}"></td><td><b>${esc(r.name)}</b></td>
+        <td><input data-t="rooms" data-k="${k}" data-f="floor" value="${esc(r.floor)}"></td><td><input class="num" type="number" data-t="rooms" data-k="${k}" data-f="rows_n" data-num value="${v(r.rows_n)}"></td>
+        <td><input class="num" type="number" data-t="rooms" data-k="${k}" data-f="cols_n" data-num value="${v(r.cols_n)}"></td><td><input class="num" type="number" data-t="rooms" data-k="${k}" data-f="capacity" data-num value="${v(r.capacity)}"></td>
+        <td><input data-t="rooms" data-k="${k}" data-f="remarks" value="${esc(r.remarks)}"></td><td><button class="small sec" data-act="delroom" data-room="${esc(r.name)}">✕</button></td></tr>`; }).join("")}</table></div>
+      <form data-form="room" class="card row" style="margin-top:12px"><b>Add room:</b><label>Room <input name="name" required placeholder="LT-416"></label><label>Floor <input name="floor" value="${esc(A.settings.floorFilter)}"></label>
+      <label>Capacity <input name="capacity" type="number" min="0" style="width:90px"></label><button type="submit">Add</button></form>`;
+  } else if (T === "staff") {
+    const q = (A.staffQ || "").toLowerCase();
+    const list = A.staff.filter((s) => !q || (s.name + " " + s.code + " " + (s.department || "")).toLowerCase().includes(q));
+    body = `<div class="card row"><input placeholder="Search name / code" value="${esc(A.staffQ || "")}" data-act="staffq" style="min-width:260px;padding:6px">
+      <label class="btn sec" style="background:#fff;color:var(--navy);border:1px solid var(--line)">Import staff list (CSV / Excel)… <input type="file" accept=".csv,.xlsx,.xls" data-act="staffimp" style="display:none"></label>
+      <span class="help">Columns: Employee Code, Teacher Name, Department (Designation, Mobile, Email optional). Invigilators from the PDFs are added automatically.</span></div>
+      <form data-form="staff" class="card row"><b>Add:</b><label>Code <input name="code" required style="width:110px"></label><label>Name <input name="name" required></label><label>Department <input name="department"></label><button type="submit">Add</button></form>
+      <p class="help">${list.length} of ${A.staff.length} staff</p><div class="tw"><table class="t"><tr><th>Code</th><th>Name</th><th>Department</th><th>Designation</th><th>Mobile</th><th>Email</th><th>Source</th><th></th></tr>
+      ${list.slice(0, 400).map((s) => { const k = esc(JSON.stringify({ code: s.code }));
+        return `<tr><td>${esc(s.code)}</td><td><input class="wide" data-t="staff" data-k="${k}" data-f="name" value="${esc(s.name)}"></td><td><input data-t="staff" data-k="${k}" data-f="department" value="${esc(s.department)}"></td>
+        <td>${esc(s.designation)}</td><td>${esc(s.mobile)}</td><td>${esc(s.email)}</td><td>${esc(s.source)}</td><td><button class="small sec" data-act="delstaff" data-code="${esc(s.code)}">✕</button></td></tr>`; }).join("")}</table></div>`;
+  } else if (T === "datesheet") {
+    body = `<div class="card"><p>Import the university's exam report (the .xls/.xlsx with Date, Time From, CourseCode, CourseName, sEnrollmentNo, sFirstName, Program …).
+      It gives course names, strengths and the student list used for absentees. Importing again replaces the previous datesheet.</p>
+      <p><b>Now loaded:</b> ${A.dsDates.length} exam dates (${A.dsDates[0] || "–"} to ${A.dsDates[A.dsDates.length - 1] || "–"}), ${A.coursesAll.length} course-shift entries.</p>
+      <label class="btn">Choose datesheet file… <input type="file" accept=".xls,.xlsx,.csv" data-act="dsimp" style="display:none"></label>
+      <div id="dsprog" class="help" style="margin-top:8px">${esc(A.dsMsg || "")}</div></div>`;
+  } else if (T === "users") {
+    const U = A.users;
+    body = !U ? `<div class="card"><button data-act="loadusers">Show users</button></div>` : `<div class="tw"><table class="t"><tr><th>Username</th><th>Name</th><th>Role</th><th>Active</th><th>New password</th><th></th></tr>
+      ${U.map((u) => `<tr><td><b>${esc(u.username)}</b></td><td><input data-act="ufield" data-id="${u.id}" data-f="full_name" value="${esc(u.full_name)}"></td>
+        <td><select data-act="ufield" data-id="${u.id}" data-f="role" ${u.id === A.user.id ? "disabled" : ""}>${Object.entries(ROLE_NAME).map(([k, n]) => `<option value="${k}" ${u.role === k ? "selected" : ""}>${n}</option>`).join("")}</select></td>
+        <td><select data-act="ufield" data-id="${u.id}" data-f="active" ${u.id === A.user.id ? "disabled" : ""}><option value="1" ${u.active ? "selected" : ""}>Yes</option><option value="0" ${u.active ? "" : "selected"}>No</option></select></td>
+        <td><input type="password" placeholder="min. 6 characters" id="pw-${u.id}"> <button class="small" data-act="upw" data-id="${u.id}">Set</button></td>
+        <td>${u.id === A.user.id ? "(you)" : `<button class="small danger" data-act="udel" data-id="${u.id}" data-name="${esc(u.username)}">Delete</button>`}</td></tr>`).join("")}</table></div>
+      <form data-form="user" class="card row" style="margin-top:12px"><b>New user:</b><label>Username <input name="username" required pattern="[a-zA-Z0-9._-]{3,30}"></label>
+      <label>Name <input name="full_name"></label><label>Role <select name="role">${Object.entries(ROLE_NAME).map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select></label>
+      <label>Password <input name="password" type="password" minlength="6" required></label><button type="submit">Create</button></form>`;
+  } else if (T === "log") {
+    body = A.log ? `<div class="tw"><table class="t"><tr><th>When</th><th>User</th><th>Area</th><th>Action</th><th>Details</th></tr>${A.log.map((l) => `<tr><td>${esc(new Date(l.at).toLocaleString())}</td><td>${esc(l.username)}</td><td>${esc(l.tbl)}</td><td>${esc(l.action)}</td><td class="mono" style="max-width:520px;overflow:hidden">${esc(JSON.stringify(l.detail)).slice(0, 220)}</td></tr>`).join("")}</table></div>`
+      : `<div class="card"><button data-act="loadlog">Show the last 300 changes</button></div>`;
+  } else if (T === "data") {
+    body = `<div class="card"><h3 style="margin-top:0">Delete all exam data</h3><p>After the examinations, this removes all exam days, seating, invigilation, question papers, answer sheets, absentees, receiving, boxes, the datesheet/student list and the activity log.
+      Users, rooms, staff list and settings are kept (for next year). <b>Download the Excel workbooks and print the summary reports first.</b></p>
+      <form data-form="wipe" class="row"><label>Type <b>DELETE ALL EXAM DATA</b> <input name="c" style="min-width:240px"></label><button class="danger" type="submit">Delete</button></form></div>
+      ${db.mode === "demo" ? '<div class="card"><button class="sec" data-act="resetdemo">Reset demo data</button></div>' : ""}`;
+  }
+  return `<h2>Settings & Users</h2><div class="row" style="margin-bottom:12px">${tabs.map(([k, n]) => `<button class="${T === k ? "" : "sec"}" data-act="stab" data-tab="${k}">${n}</button>`).join("")}</div>${body}`;
+}
+
+function vAccount() {
+  return `<h2>My Account</h2><div class="card"><p><b>${esc(A.user.full_name || "")}</b> · ${esc(A.user.username)} · ${ROLE_NAME[A.user.role]}</p>
+    <form data-form="mypw" class="row"><label>New password <input type="password" name="p1" minlength="6" required></label><label>Repeat <input type="password" name="p2" minlength="6" required></label><button type="submit">Change password</button></form></div>`;
+}
+
+// ---------------------------------------------------------------- imports
+function readSheet(file) {
+  return file.arrayBuffer().then((buf) => {
+    const wb = window.XLSX.read(buf, { type: "array", cellDates: true });
+    const rows = window.XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { defval: "", raw: true });
+    return rows.map((r) => { const o = {}; for (const [k, v] of Object.entries(r)) o[k] = v instanceof Date ? v : String(v); return o; });
+  });
+}
+const pick = (row, ...names) => { const ks = Object.keys(row); for (const n of names) { const k = ks.find((x) => x.replace(/\s|_/g, "").toLowerCase() === n.toLowerCase()); if (k) return row[k]; } for (const n of names) { const k = ks.find((x) => x.replace(/\s|_/g, "").toLowerCase().includes(n.toLowerCase())); if (k) return row[k]; } return ""; };
+function toDMY(x) {
+  if (x instanceof Date) return isNaN(x) ? "" : `${String(x.getDate()).padStart(2, "0")}.${String(x.getMonth() + 1).padStart(2, "0")}.${x.getFullYear()}`;
+  const s = String(x).trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/); if (m) return `${m[3].padStart(2, "0")}.${m[2].padStart(2, "0")}.${m[1]}`;
+  m = s.match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})/); if (m) return `${m[1].padStart(2, "0")}.${m[2].padStart(2, "0")}.${m[3].length === 2 ? "20" + m[3] : m[3]}`;
+  const d = new Date(s); return isNaN(d) ? "" : `${String(d.getDate()).padStart(2, "0")}.${String(d.getMonth() + 1).padStart(2, "0")}.${d.getFullYear()}`;
+}
+async function importDatesheet(file) {
+  const prog = (t) => { A.dsMsg = t; const el = document.getElementById("dsprog"); if (el) el.textContent = t; };
+  prog("Reading the file…");
+  const rows = await readSheet(file);
+  const fix = (t) => { try { return /â/.test(t) ? decodeURIComponent(escape(t)) : t; } catch (_) { return t; } };
+  const students = new Map(), courses = new Map();
+  for (const r of rows) {
+    const date = toDMY(pick(r, "Date")); const tf = pick(r, "TimeFrom", "Time From");
+    const h = tf instanceof Date ? tf.getHours() : parseInt((String(tf).match(/(\d{1,2})[:.]/) || [])[1] || "10", 10);
+    const shift = h >= 1 && h < 12 && !/pm/i.test(String(tf)) ? "M" : "E";
+    const code = String(pick(r, "CourseCode")).trim(); const enr = String(pick(r, "sEnrollmentNo", "EnrollmentNo", "Enrollment")).trim();
+    if (!date || !code) continue;
+    const prg = String(pick(r, "Program")).replace(/\s+/g, " ").trim(); const name = fix(String(pick(r, "CourseName")).trim());
+    const ck = `${date}|${shift}|${code}`;
+    const c = courses.get(ck) || { date, shift, code, name, total: 0, programs: new Set() };
+    c.total += 1; c.programs.add(prg); if (!c.name) c.name = name; courses.set(ck, c);
+    if (enr) students.set(`${date}|${shift}|${enr}`, { date, shift, enrollment: enr, name: String(pick(r, "sFirstName", "StudentName", "Name")).trim(), program: prg, course_code: code,
+      institute: String(pick(r, "Institute")).trim(), status: String(pick(r, "StudentStatus")).trim() });
+  }
+  if (!courses.size) throw new Error("No exam rows found – is this the exam report with Date / CourseCode / sEnrollmentNo columns?");
+  if (!confirm(`Found ${courses.size} course-shift entries and ${students.size} student entries on ${new Set([...courses.values()].map((c) => c.date)).size} dates.\nReplace the current datesheet?`)) { prog(""); return; }
+  prog("Removing the old datesheet…");
+  await db.remove("courses", { shift: ["M", "E"] }); await db.remove("students", { shift: ["M", "E"] });
+  const cl = [...courses.values()].map((c) => ({ ...c, programs: [...c.programs].join("; ") }));
+  await db.insert("courses", cl);
+  const sl = [...students.values()];
+  for (let i = 0; i < sl.length; i += 2000) { prog(`Saving students ${i + 1}–${Math.min(i + 2000, sl.length)} of ${sl.length}…`); await db.insert("students", sl.slice(i, i + 2000)); }
+  prog(`Done: ${cl.length} course-shift entries, ${sl.length} students.`); await loadRefs(); toast("Datesheet imported.");
+}
+async function importStaff(file) {
+  const rows = await readSheet(file);
+  const list = rows.map((r) => ({ code: String(pick(r, "EmployeeCode", "StaffCode", "Code")).trim(), name: String(pick(r, "TeacherName", "Name")).replace(/\s+/g, " ").trim(),
+    department: String(pick(r, "Department")).trim(), designation: String(pick(r, "Designation")).trim(), mobile: String(pick(r, "Mobile")).trim(), email: String(pick(r, "Email")).trim(), source: "list" }))
+    .filter((r) => r.code && r.name);
+  if (!list.length) throw new Error("No staff rows found – the file needs 'Employee Code' and 'Teacher Name' columns.");
+  await db.upsert("staff", list); A.staff = await db.select("staff", {}, "name"); toast(`${list.length} staff imported.`);
+}
+
+// ---------------------------------------------------------------- Excel day workbook
+async function dayStudents() {
+  if (!A.students || A.students.date !== A.date) A.students = { date: A.date, rows: await db.select("students", { date: A.date }) };
+  return A.students.rows;
+}
+async function doExport() {
+  toast("Preparing the Excel workbook…");
+  const warn = await exportDayWorkbook(ctxDay(), await dayStudents(), A.coursesAll);
+  warn.forEach((w) => toast(w, true));
+}
+async function doImport(file) {
+  const r = await readDayWorkbook(file, ctxDay(), await dayStudents());
+  r.warn.forEach((w) => toast(w, true));
+  for (const sh of SHIFTS) {
+    const rows = r.alloc.filter((x) => x.shift === sh);
+    if (rows.length && !A.d.allocations.some((a) => a.shift === sh) && confirm(`There is no seating plan for the ${SHIFT_NAME[sh]} shift in the software. Take the room-wise student numbers from the Excel QP sheet (${rows.length} rows)?`)) {
+      await db.insert("allocations", rows.map((x) => ({ ...x, date: A.date })));
+      await ensureDayRooms(rows.map((x) => x.room));
+    }
+  }
+  const msg = `Excel file for ${r.date}:\n• ${r.qp.length} question-paper rows\n• ${r.as.length} answer-sheet rooms\n• ${r.abs.length} absentees/UFM\n• ${r.recv.length} receiving rows\n• ${r.inv.length} invigilators\n\nSave these into ${A.date}? (existing entries of this day are updated)`;
+  if (r.date !== A.date && !confirm(`The workbook is for ${r.date} but the chosen day is ${A.date}. Continue anyway?`)) return;
+  if (!confirm(msg)) return;
+  if (r.qp.length) await db.upsert("qp_entries", r.qp.map((x) => ({ ...x, date: A.date })));
+  if (r.as.length) await db.upsert("as_issues", r.as.map((x) => ({ ...x, date: A.date })));
+  if (r.recv.length) await db.upsert("receiving", r.recv.map((x) => ({ ...x, date: A.date })));
+  if (r.abs.length) {
+    const have = new Set(A.d.absentees.map((a) => a.shift + "|" + a.enrollment));
+    const add = r.abs.filter((a) => !have.has(a.shift + "|" + a.enrollment)).map((x) => ({ ...x, date: A.date }));
+    if (add.length) await db.insert("absentees", add);
+  }
+  if (r.inv.length) for (const sh of SHIFTS) {
+    const rows = r.inv.filter((x) => x.shift === sh); if (!rows.length) continue;
+    await db.remove("invigilations", { date: A.date, shift: sh }); await db.insert("invigilations", rows.map((x) => ({ ...x, date: A.date })));
+  }
+  toast("Imported from Excel."); await refresh();
+}
+
+// ---------------------------------------------------------------- events
+async function saveField(el) {
+  const t = el.dataset.t, f = el.dataset.f;
+  let val = el.type === "checkbox" ? el.checked : el.value;
+  if (el.dataset.num !== undefined) val = val === "" ? null : Number(val);
+  else if (typeof val === "string") val = val.trim();
+  if (el.dataset.id) await db.update(t, { id: Number(el.dataset.id) || el.dataset.id }, { [f]: val });
+  else await db.upsert(t, [{ ...JSON.parse(el.dataset.k), [f]: val }]);
+  if (t === "rooms") A.rooms = await db.select("rooms", {}, ["sort", "name"]);
+  if (t === "staff") A.staff = await db.select("staff", {}, "name");
+  if (t === "boxes") A.boxes = await db.select("boxes", {}, "box_no");
+  await refresh();
+}
+const acts = {
+  async go(el, ev) { ev.preventDefault(); A.view = el.dataset.v; location.hash = A.view; render(); },
+  async mnav(el) { A.view = el.value; render(); },
+  async logout() { await db.signOut(); A.user = null; render(); },
+  async pickday(el) {
+    if (el.value === "__new") {
+      const sug = A.dsDates.filter((d) => !A.days.some((x) => x.date === d));
+      const d = prompt(`New exam day (dd.mm.yyyy)\nDatesheet dates not yet created: ${sug.slice(0, 8).join(", ")}${sug.length > 8 ? " …" : ""}`, sug[0] || "");
+      if (!d) return render();
+      const dd = toDMY(d); if (!dd) { toast("Please type the date as dd.mm.yyyy", true); return render(); }
+      await db.upsert("days", [{ date: dd, rooms: [] }]); A.days = await db.select("days"); A.date = dd; A.view = "setup";
+    } else A.date = el.value || null;
+    localStorage.setItem("aupb2-date", A.date || ""); A.pdf = []; A.absForm = null; await refresh();
+  },
+  async pdfpick(el) {
+    const files = [...el.files]; if (!files.length) return;
+    toast(`Reading ${files.length} PDF(s)…`); A.pdf = [];
+    for (const f of files) { try { A.pdf.push(await readPDF(f)); } catch (e) { A.pdf.push({ file: f.name, type: "", ours: [], total: 0, warn: ["Could not read this PDF: " + niceError(e)] }); } }
+    render();
+  },
+  async pdfsave(el) { const p = A.pdf[Number(el.dataset.i)]; await savePDF(p); A.pdf.splice(Number(el.dataset.i), 1); A.days = await db.select("days"); await refresh(); },
+  async roomtoggle(el) {
+    const cur = A.model.roomsUsed.slice(); const r = el.dataset.room;
+    const set = new Set(el.checked ? cur.concat([r]) : cur.filter((x) => x !== r));
+    const order = A.rooms.map((x) => x.name);
+    await db.upsert("days", [{ date: A.date, rooms: order.filter((x) => set.has(x)).concat([...set].filter((x) => !order.includes(x))) }]); await refresh();
+  },
+  async roomsauto() { await db.upsert("days", [{ date: A.date, rooms: [] }]); await refresh(); },
+  async lock(el) {
+    const on = el.dataset.on === "1";
+    if (on && !confirm("Lock this day? Nobody can change it afterwards (the Centre Supdt / Deputy can unlock).")) return;
+    await db.upsert("days", [{ date: A.date, locked: on, locked_by: on ? A.user.username : null, locked_at: on ? new Date().toISOString() : null }]);
+    A.days = await db.select("days"); await refresh();
+  },
+  async addalloc(el) { await db.insert("allocations", [{ date: A.date, shift: el.dataset.sh, room: A.model.roomsUsed[0] || (A.rooms[0] || {}).name, course_code: "", program: "", exam_type: "Regular", students: 0, source: "manual" }]); await refresh(); },
+  async addinv(el) { await db.insert("invigilations", [{ date: A.date, shift: el.dataset.sh, room: A.model.roomsUsed[0] || "", slot: 9, staff_code: "", staff_name: "" }]); await refresh(); },
+  async delrow(el) { if (!confirm("Delete this row?")) return; await db.remove(el.dataset.t, { id: Number(el.dataset.id) || el.dataset.id }); await refresh(); },
+  async suggest(el) {
+    const nf = nextFreeSerial(); if (!nf) return toast("No unused serial found in the boxes – add boxes first.", true);
+    await db.upsert("as_issues", [{ date: A.date, shift: el.dataset.sh, room: el.dataset.room, series_from: nf, series_to: nf + Number(el.dataset.n) - 1 }]); await refresh();
+  },
+  async absf(el) { A.absForm = { ...(A.absForm || {}), shift: el.value, looked: false }; render(); },
+  async abslookup(el) { await absLookup(el.closest("form")); },
+  async delbox(el) { if (!confirm(`Delete Box ${el.dataset.box}?`)) return; await db.remove("boxes", { box_no: Number(el.dataset.box) }); A.boxes = await db.select("boxes", {}, "box_no"); render(); },
+  async report(el) {
+    const c = ctxDay(); const r = el.dataset.r;
+    const map = { qproom: [R.qpRoomwise, true], ho: [R.handover, true], qpp: [R.qpPerforma, false], asreg: [R.asRegister, true], omr: [R.omrRecord, true],
+      rcvp: [R.receivingPerforma, true], absl: [R.absenteeList, false], invr: [R.invigilatorRecord, true] };
+    openReport(map[r][0](c), map[r][1]);
+  },
+  async sumrep(el) {
+    toast("Collecting all days…"); const all = await loadAll(); const r = el.dataset.r;
+    const map = { s_ho: [R.sumHandover, false], s_qpreg: [R.sumQPRegister, true], s_qpp: [R.sumQPPerforma, false], s_cons: [R.sumConsumption, true],
+      s_issue: [R.sumIssueRegister, true], s_box: [R.sumBoxes, false], s_fwd: [R.sumForwarding, true], s_abs: [R.sumAbsentees, true], s_duty: [R.sumDuties, true] };
+    openReport(map[r][0](all), map[r][1]);
+  },
+  async doprint() { window.print(); },
+  async closerep(el) { el.closest(".modal").remove(); },
+  async xlsout() { await doExport(); },
+  async xlsin(el) { if (el.files[0]) await doImport(el.files[0]); el.value = ""; },
+  async stab(el) { A.stab = el.dataset.tab; render(); },
+  async staffq(el) { A.staffQ = el.value; render(); const i = document.querySelector('[data-act="staffq"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } },
+  async staffimp(el) { if (el.files[0]) await importStaff(el.files[0]); el.value = ""; render(); },
+  async dsimp(el) { if (el.files[0]) await importDatesheet(el.files[0]); el.value = ""; render(); },
+  async delroom(el) { if (!confirm(`Remove room ${el.dataset.room} from the master list?`)) return; await db.remove("rooms", { name: el.dataset.room }); A.rooms = await db.select("rooms", {}, ["sort", "name"]); await refresh(); },
+  async delstaff(el) { if (!confirm("Delete this staff member?")) return; await db.remove("staff", { code: el.dataset.code }); A.staff = await db.select("staff", {}, "name"); render(); },
+  async loadusers() { A.users = (await db.users("list")).users; render(); },
+  async ufield(el) {
+    const val = el.dataset.f === "active" ? el.value === "1" : el.value;
+    await db.users("update", { id: el.dataset.id, [el.dataset.f]: val }); toast("Saved."); A.users = (await db.users("list")).users; render();
+  },
+  async upw(el) { const pw = document.getElementById("pw-" + el.dataset.id).value; await db.users("reset_password", { id: el.dataset.id, password: pw }); toast("Password changed."); render(); },
+  async udel(el) { if (!confirm(`Delete user ${el.dataset.name}? This cannot be undone.`)) return; await db.users("delete", { id: el.dataset.id }); A.users = (await db.users("list")).users; render(); },
+  async loadlog() { A.log = (await db.select("audit_log")).sort((a, b) => b.id - a.id).slice(0, 300); render(); },
+  async resetdemo() { if (confirm("Reset all demo data?")) { db.resetDemo(); location.reload(); } },
+};
+const forms = {
+  async login(f) { const fd = new FormData(f); A.user = await db.signIn(fd.get("u"), fd.get("p")); await start(); },
+  async abs(f) {
+    const fd = Object.fromEntries(new FormData(f));
+    const cur = A.absForm || {};
+    if (!cur.looked || String(fd.enrollment).trim().toUpperCase() !== cur.enrollment) return absLookup(f);   // Enter after typing = look up
+    const st0 = cur.student;
+    await db.insert("absentees", [{ date: A.date, shift: fd.shift, type: fd.type, enrollment: String(fd.enrollment).trim().toUpperCase(), course_code: fd.course,
+      room: fd.room, program: fd.program || "", student_name: st0 ? st0.name : "", omr_serial: fd.omr_serial, remarks: fd.remarks }]);
+    A.absForm = { shift: fd.shift, type: fd.type }; toast("Added."); await refresh();
+    const i = document.querySelector('input[name="enrollment"]'); if (i) i.focus();
+  },
+  async box(f) {
+    const fd = Object.fromEntries(new FormData(f)); const from = Number(fd.serial_from); const to = fd.serial_to ? seriesTo(from, Number(fd.serial_to)) : from + Number(A.settings.boxSize) - 1;
+    await db.upsert("boxes", [{ box_no: Number(fd.box_no), serial_from: from, serial_to: to, received_on: fd.received_on || null }]); A.boxes = await db.select("boxes", {}, "box_no"); await refresh();
+  },
+  async settings(f) { const fd = Object.fromEntries(new FormData(f)); fd.boxSize = Number(fd.boxSize) || 250; await db.upsert("app_settings", [{ key: "centre", value: fd }]); await loadRefs(); toast("Saved."); render(); },
+  async room(f) { const fd = Object.fromEntries(new FormData(f)); await db.upsert("rooms", [{ name: roomKey(fd.name), floor: fd.floor, capacity: Number(fd.capacity) || null, sort: A.rooms.length + 1 }]); A.rooms = await db.select("rooms", {}, ["sort", "name"]); render(); },
+  async staff(f) { const fd = Object.fromEntries(new FormData(f)); await db.upsert("staff", [{ ...fd, source: "manual" }]); A.staff = await db.select("staff", {}, "name"); render(); },
+  async user(f) { const fd = Object.fromEntries(new FormData(f)); await db.users("create", fd); toast("User created."); A.users = (await db.users("list")).users; render(); },
+  async wipe(f) { const c = new FormData(f).get("c"); if (!confirm("Really delete ALL exam data? This cannot be undone.")) return; toast(await db.rpc("wipe_exam_data", { confirm_text: c })); await loadRefs(); A.date = null; render(); },
+  async mypw(f) { const fd = new FormData(f); if (fd.get("p1") !== fd.get("p2")) throw new Error("The two passwords are different."); await db.changePassword(fd.get("p1")); toast("Password changed."); f.reset(); },
+};
+document.addEventListener("click", (ev) => {
+  const el = ev.target.closest("[data-act]"); if (!el || el.tagName === "SELECT" || el.tagName === "INPUT") return;
+  const fn = acts[el.dataset.act]; if (fn) guard(() => fn(el, ev));
+});
+document.addEventListener("change", (ev) => {
+  const el = ev.target;
+  if (el.dataset.t && el.dataset.f) return guard(() => saveField(el));
+  const fn = acts[el.dataset.act]; if (fn && (el.tagName === "SELECT" || el.type === "file" || el.type === "checkbox" || el.dataset.act === "ufield")) guard(() => fn(el, ev));
+});
+document.addEventListener("input", (ev) => { const el = ev.target; if (el.dataset.act === "staffq") { clearTimeout(A._q); A._q = setTimeout(() => guard(() => acts.staffq(el)), 300); } });
+document.addEventListener("submit", (ev) => { const f = ev.target; const fn = forms[f.dataset.form]; if (fn) { ev.preventDefault(); guard(() => fn(f)); } });
+
+// ---------------------------------------------------------------- start
+async function start() {
+  await loadRefs();
+  const saved = localStorage.getItem("aupb2-date");
+  const dayList = A.days.map((d) => d.date);
+  A.date = saved && dayList.includes(saved) ? saved : sortDates(dayList).slice(-1)[0] || null;
+  A.view = (location.hash || "#dashboard").slice(1);
+  await loadDay(); render();
+}
+(async () => {
+  try {
+    A.user = await db.restore();
+    if (A.user) await start(); else render();
+  } catch (e) { console.error(e); A.user = null; render(); toast(niceError(e), true); }
+})();
+window.addEventListener("hashchange", () => { const v = location.hash.slice(1); if (v && v !== A.view && A.user) { A.view = v; render(); } });

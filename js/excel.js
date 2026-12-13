@@ -1,0 +1,272 @@
+// AUPB2 – Excel day workbook: export (fill the template's yellow cells) and import (read an offline-filled workbook)
+import { SHIFTS, SHIFT_TIME, inRange, locateStudent } from "./calc.js";
+
+const TEMPLATE = "AUPB2_Day_Workbook.xlsx";
+const NROOM = 15, NQP = 50;
+const QP0 = { M: 7, E: 63 }, AS0 = { M: 3, E: 21 }, INV0 = { M: 6, E: 68 };
+const RCVP0 = { M: 6, E: 81 }, RCVS0 = { M: 58, E: 133 }, NPAIR = 50, NSPLIT = 20;
+const colName = (n) => { let s = ""; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
+const colNum = (s) => s.split("").reduce((a, c) => a * 26 + c.charCodeAt(0) - 64, 0);
+const ROOMCOL = (k) => colName(8 + k);   // H..V
+const xesc = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;")
+  .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "");
+
+// ------------------------------------------------------------ program names: seating plan (PDF) ↔ datesheet
+// The seating plan writes e.g. "B.A.,LL.B (H)" while the datesheet says "B.A.,LL.B (Hons)". The Excel workbook works with
+// datesheet names, so each seating row is matched to the datesheet through its enrollment range.
+export function dsProgramOf(alloc, students) {
+  const same = students.filter((s) => s.shift === alloc.shift && s.course_code === alloc.course_code);
+  const inR = same.filter((s) => inRange(s.enrollment, alloc.enrol_from, alloc.enrol_to));
+  const pool = inR.length ? inR : same;
+  const cnt = {}; pool.forEach((s) => { cnt[s.program] = (cnt[s.program] || 0) + 1; });
+  const best = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
+  return best && (inR.length || Object.keys(cnt).length === 1) ? best[0] : alloc.program || "";
+}
+
+// ------------------------------------------------------------ sheet XML editing
+function sheetPaths(files) {
+  const wb = files["xl/workbook.xml"], rels = files["xl/_rels/workbook.xml.rels"];
+  const out = {};
+  for (const m of wb.matchAll(/<sheet [^>]*?name="([^"]+)"[^>]*?r:id="(rId\d+)"/g)) {
+    const rel = rels.match(new RegExp(`<Relationship[^>]*Id="${m[2]}"[^>]*>`))[0];
+    const tgt = rel.match(/Target="([^"]+)"/)[1].replace(/^\/?(xl\/)?/, "");
+    out[m[1].replace(/&amp;/g, "&")] = "xl/" + tgt;
+  }
+  return out;
+}
+function cellXml(ref, attrs, val) {
+  const s = (attrs.match(/\ss="\d+"/) || [""])[0];
+  if (val === null || val === undefined || val === "") return `<c r="${ref}"${s}/>`;
+  if (typeof val === "number" && isFinite(val)) return `<c r="${ref}"${s} t="n"><v>${val}</v></c>`;
+  return `<c r="${ref}"${s} t="inlineStr"><is><t xml:space="preserve">${xesc(val)}</t></is></c>`;
+}
+// edits: Map "H7" → value (null clears). Keeps each cell's style.
+function editSheet(xml, edits) {
+  const byRow = new Map();
+  for (const [ref, val] of edits) { const m = ref.match(/^([A-Z]+)(\d+)$/); const r = +m[2]; if (!byRow.has(r)) byRow.set(r, new Map()); byRow.get(r).set(m[1], val); }
+  const a = xml.indexOf("<sheetData>") + "<sheetData>".length, b = xml.indexOf("</sheetData>");
+  let body = xml.slice(a, b);
+  const done = new Set();
+  body = body.replace(/<row r="(\d+)"([^>]*?)(\/>|>([\s\S]*?)<\/row>)/g, (all, rn, rattr, _e, inner) => {
+    const r = +rn; const ed = byRow.get(r); if (!ed) return all;
+    done.add(r);
+    const cells = [];
+    for (const m of (inner || "").matchAll(/<c r="([A-Z]+)(\d+)"([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) cells.push({ col: m[1], attrs: m[3], xml: m[0] });
+    for (const c of cells) if (ed.has(c.col)) { c.xml = cellXml(c.col + r, c.attrs, ed.get(c.col)); ed.delete(c.col); }
+    for (const [col, val] of ed) if (val !== null && val !== "" && val !== undefined) cells.push({ col, attrs: "", xml: cellXml(col + r, "", val) });
+    cells.sort((x, y) => colNum(x.col) - colNum(y.col));
+    return `<row r="${r}"${rattr.replace(/\/$/, "")}>${cells.map((c) => c.xml).join("")}</row>`;
+  });
+  // rows that do not exist yet
+  const extra = [...byRow.keys()].filter((r) => !done.has(r) && [...byRow.get(r).values()].some((v) => v !== null && v !== "" && v !== undefined)).sort((x, y) => x - y);
+  if (extra.length) {
+    const rows = body.match(/<row r="\d+"[\s\S]*?(?:<\/row>|\/>)/g) || [];
+    const map = new Map(rows.map((x) => [+x.match(/r="(\d+)"/)[1], x]));
+    for (const r of extra) map.set(r, `<row r="${r}">${[...byRow.get(r)].filter(([, v]) => v !== null && v !== "").sort((x, y) => colNum(x[0]) - colNum(y[0])).map(([c, v]) => cellXml(c + r, "", v)).join("")}</row>`);
+    body = [...map.keys()].sort((x, y) => x - y).map((k) => map.get(k)).join("");
+  }
+  return xml.slice(0, a) + body + xml.slice(b);
+}
+// replace all data rows (row 2 onwards) of a plain data sheet
+function fillDataSheet(xml, cols, rows) {
+  const a = xml.indexOf("<sheetData>") + "<sheetData>".length, b = xml.indexOf("</sheetData>");
+  const head = (xml.slice(a, b).match(/<row r="1"[\s\S]*?<\/row>/) || [""])[0];
+  const body = rows.map((vals, i) => { const r = i + 2; return `<row r="${r}">${vals.map((v, j) => cellXml(colName(j + 1) + r, "", v)).join("")}</row>`; }).join("");
+  const last = colName(cols);
+  return (xml.slice(0, a) + head + body + xml.slice(b))
+    .replace(/<dimension ref="[^"]*"\/>/, `<dimension ref="A1:${last}${rows.length + 1}"/>`)
+    .replace(/<autoFilter ref="A1:([A-Z]+)\d+"\/>/, (m, c) => `<autoFilter ref="A1:${c}${rows.length + 1}"/>`);
+}
+const excelDate = (iso) => { if (!iso) return null; const d = new Date(String(iso).slice(0, 10) + "T00:00:00Z"); return isNaN(d) ? null : Math.round(d / 86400000 + 25569); };
+
+// ------------------------------------------------------------ EXPORT
+export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
+  const JSZip = window.JSZip;
+  const zip = await JSZip.loadAsync(templateBuf);
+  const files = {};
+  for (const n of ["xl/workbook.xml", "xl/_rels/workbook.xml.rels"]) files[n] = await zip.file(n).async("string");
+  const P = sheetPaths(files);
+  const sheets = {};
+  const get = async (name) => (sheets[name] = sheets[name] || (await zip.file(P[name]).async("string")));
+  const E = {}; const ed = (name) => (E[name] = E[name] || new Map());
+  const warn = [];
+  const m = c.m, S = m.shifts, rooms = m.roomsUsed.slice(0, NROOM);
+  if (m.roomsUsed.length > NROOM) warn.push(`Only the first ${NROOM} rooms fit in the workbook.`);
+
+  // ---- clear all yellow input cells first
+  const clr = (name, cols, r1, r2) => { for (let r = r1; r <= r2; r++) for (const col of cols) ed(name).set(col + r, null); };
+  for (let k = 0; k < NROOM; k++) ed("QP").set(ROOMCOL(k) + 3, null);
+  const qpCols = ["D", "G", ...Array.from({ length: NROOM }, (_, k) => ROOMCOL(k)), "Z", "AC", "AG", "AH"];
+  for (const sh of SHIFTS) {
+    clr("QP", qpCols, QP0[sh], QP0[sh] + NQP - 1);
+    clr("AS", ["G", "H", "K", "R", "U", "X", "AB"], AS0[sh], AS0[sh] + NROOM - 1);
+    clr("INV", ["H"], INV0[sh], INV0[sh] + NROOM * 4 - 1);
+    clr("RCV", ["D", "I"], RCVP0[sh], RCVP0[sh] + NPAIR - 1);
+    clr("RCV", ["A", "B", "D", "E", "I"], RCVS0[sh], RCVS0[sh] + NSPLIT - 1);
+  }
+  clr("ABS", ["B", "C", "D", "I", "J", "K"], 5, 204);
+  clr("Rooms", ["B", "C", "D", "E", "F", "G"], 5, 34);
+  clr("Staff", ["A", "B", "C", "D", "E"], 5, 365);
+  clr("Boxes", ["B", "C", "D", "E", "H"], 5, 104);
+
+  // ---- master sheets
+  ed("Rooms").set("C2", c.s.centreName); ed("Rooms").set("C3", c.s.block);
+  c.rooms.slice(0, 30).forEach((r, i) => { const row = 5 + i; const R = ed("Rooms");
+    R.set("B" + row, r.floor || null); R.set("C" + row, r.name); R.set("D" + row, r.rows_n ?? null); R.set("E" + row, r.cols_n ?? null); R.set("F" + row, r.capacity ?? null); R.set("G" + row, r.remarks || null); });
+  if (c.rooms.length > 30) warn.push("Only 30 rooms fit on the Rooms sheet.");
+  const staff = c.staff.slice();
+  for (const sh of SHIFTS) for (const list of Object.values(S[sh].inv)) for (const x of list)
+    if (!x.staff && x.staff_name && !staff.some((s) => s.name === x.staff_name)) staff.push({ code: x.staff_code || "", name: x.staff_name, department: "" });
+  const nameCount = {}; staff.forEach((s) => { nameCount[s.name] = (nameCount[s.name] || 0) + 1; });
+  staff.slice(0, 361).forEach((s, i) => { const row = 5 + i; const R = ed("Staff");
+    const code = /^\d+$/.test(String(s.code)) ? Number(s.code) : s.code;
+    R.set("A" + row, code || null); R.set("B" + row, s.name); R.set("C" + row, s.department || null); R.set("D" + row, s.designation || null); });
+  if (staff.length > 361) warn.push(`Staff list has ${staff.length} names; only 361 fit in the workbook.`);
+  c.d.boxes.slice(0, 100).forEach((b, i) => { const row = 5 + i; const R = ed("Boxes");
+    R.set("B" + row, Number(b.box_no)); R.set("C" + row, excelDate(b.received_on)); R.set("D" + row, b.serial_from ? Number(b.serial_from) : null);
+    R.set("E" + row, b.serial_to ? Number(b.serial_to) : null); R.set("H" + row, b.remarks || null); });
+
+  // ---- QP
+  ed("QP").set("C3", c.date);
+  rooms.forEach((r, k) => ed("QP").set(ROOMCOL(k) + 3, r));
+  for (const sh of SHIFTS) {
+    if (S[sh].qp.length > NQP) warn.push(`${sh}: only ${NQP} courses fit on the QP sheet.`);
+    S[sh].qp.slice(0, NQP).forEach((q, i) => { const r = QP0[sh] + i; const Q = ed("QP");
+      Q.set("D" + r, q.code); Q.set("G" + r, q.atCentre);
+      rooms.forEach((rm, k) => Q.set(ROOMCOL(k) + r, q.rooms[rm] ? q.rooms[rm] : null));
+      Q.set("Z" + r, q.received); Q.set("AC" + r, q.back); Q.set("AG" + r, q.paperId || null); Q.set("AH" + r, q.remarks || null); });
+  }
+  // ---- AS
+  for (const sh of SHIFTS) rooms.forEach((rm, k) => {
+    const e = (S[sh].as.find((x) => x.room === rm) || {}).raw || {}; const r = AS0[sh] + k; const A = ed("AS");
+    A.set("G" + r, e.series_from ? Number(e.series_from) : null); A.set("H" + r, e.series_to ? Number(e.series_to) : null);
+    A.set("K" + r, e.separate || null); A.set("R" + r, e.blank || null); A.set("U" + r, e.damaged || null); A.set("X" + r, e.replacement || null); A.set("AB" + r, e.ufm || null);
+  });
+  // ---- INV
+  for (const sh of SHIFTS) rooms.forEach((rm, k) => {
+    const list = S[sh].inv[rm] || [];
+    if (list.length > 4) warn.push(`${sh} ${rm}: ${list.length} invigilators – only 4 fit per room in the workbook.`);
+    list.slice(0, 4).forEach((x, s) => ed("INV").set("H" + (INV0[sh] + 4 * k + s), x.staff ? x.staff.name : x.staff_name || null));
+  });
+  // ---- program names → datesheet names
+  const progMap = {};
+  for (const a of c.d.allocations) progMap[[a.shift, a.room, a.course_code, a.program || ""].join("|")] = dsProgramOf(a, students);
+  const dsProg = (sh, room, course, prog) => progMap[[sh, room, course, prog || ""].join("|")] || prog || "";
+  // ---- ABS
+  const absRows = c.d.absentees.slice().sort((a, b) => a.shift.localeCompare(b.shift) || a.id - b.id);
+  if (absRows.length > 200) warn.push("Only 200 absentee/UFM rows fit in the workbook.");
+  absRows.slice(0, 200).forEach((a, i) => { const r = 5 + i; const A = ed("ABS");
+    A.set("B" + r, a.shift); A.set("C" + r, a.type); A.set("D" + r, a.enrollment); A.set("I" + r, a.room); A.set("J" + r, a.omr_serial || null); A.set("K" + r, a.remarks || null); });
+  // ---- RCV (pair rows follow the QP sheet: room by room, courses in QP order)
+  for (const sh of SHIFTS) {
+    let p = 0, s = 0;
+    rooms.forEach((rm) => S[sh].qp.slice(0, NQP).forEach((q) => {
+      if (!q.rooms[rm]) return;
+      const groups = S[sh].recv.filter((g) => g.room === rm && g.course === q.code);
+      if (!groups.length) return;
+      const r = RCVP0[sh] + p++; if (p > NPAIR) return;
+      ed("RCV").set("D" + r, dsProg(sh, rm, q.code, groups[0].program)); ed("RCV").set("I" + r, groups[0].received);
+      groups.slice(1).forEach((g) => { const rr = RCVS0[sh] + s++; if (s > NSPLIT) return; const R = ed("RCV");
+        R.set("A" + rr, rm); R.set("B" + rr, q.code); R.set("D" + rr, dsProg(sh, rm, q.code, g.program)); R.set("E" + rr, g.total); R.set("I" + rr, g.received); });
+    }));
+    if (p > NPAIR || s > NSPLIT) warn.push(`${sh}: receiving has more rows than the workbook holds.`);
+  }
+
+  // ---- apply edits
+  for (const [name, map] of Object.entries(E)) zip.file(P[name], editSheet(await get(name), map));
+
+  // ---- datesheet sheets (CourseList all dates; ProgList and Students for this day)
+  const cl = coursesAll.slice().sort((a, b) => `${a.date}|${a.shift}|${a.code}`.localeCompare(`${b.date}|${b.shift}|${b.code}`))
+    .sort((a, b) => (a.date + "|" + a.shift).localeCompare(b.date + "|" + b.shift));
+  zip.file(P.CourseList, fillDataSheet(await get("CourseList"), 11, cl.map((x) => [`${x.date}|${x.shift}|${x.code}`, `${x.date}|${x.shift}`, x.code, x.date, x.name || "", x.total ?? null, 0, 0, SHIFT_TIME[x.shift], "", x.programs || ""])));
+  const day = students.filter((x) => x.date === c.date);
+  const pg = {}; day.forEach((x) => { const k = `${x.date}|${x.shift}|${x.course_code}`; pg[k] = pg[k] || {}; pg[k][x.program] = (pg[k][x.program] || 0) + 1; });
+  const pl = []; Object.keys(pg).sort().forEach((k) => { const [d, , code] = k.split("|"); Object.keys(pg[k]).sort().forEach((p) => pl.push([k, d, code, p, pg[k][p]])); });
+  zip.file(P.ProgList, fillDataSheet(await get("ProgList"), 5, pl));
+  const cname = Object.fromEntries(coursesAll.map((x) => [`${x.date}|${x.shift}|${x.code}`, x.name]));
+  zip.file(P.Students, fillDataSheet(await get("Students"), 13, day.map((x) => [x.date, x.shift, x.course_code, cname[`${x.date}|${x.shift}|${x.course_code}`] || "", x.enrollment, x.name || "", x.program || "", x.institute || "", "", "", x.status || "", "", `${x.date}|${x.shift}|${x.enrollment}`])));
+
+  // ---- date dropdown on QP!C3 (Excel allows at most 255 characters in a list)
+  const dates = [...new Set(coursesAll.map((x) => x.date))].sort((a, b) => a.split(".").reverse().join("").localeCompare(b.split(".").reverse().join("")));
+  let list = dates.includes(c.date) ? dates : [c.date].concat(dates);
+  while (list.join(",").length > 250) list = list.slice(0, -1);
+  zip.file(P.QP, (await zip.file(P.QP).async("string")).replace(/(<dataValidation [^>]*sqref="C3"[^>]*><formula1>)[^<]*(<\/formula1>)/, `$1"${list.join(",")}"$2`));
+  // ---- recalculate everything when opened
+  let wbx = files["xl/workbook.xml"];
+  wbx = /<calcPr[^>]*fullCalcOnLoad/.test(wbx) ? wbx : wbx.replace(/<calcPr([^>]*)\/>/, '<calcPr$1 fullCalcOnLoad="1"/>');
+  zip.file("xl/workbook.xml", wbx);
+  const blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  return { blob, warn };
+}
+
+export async function exportDayWorkbook(c, students, coursesAll) {
+  const res = await fetch(TEMPLATE, { cache: "no-cache" });
+  if (!res.ok) throw new Error("The Excel template (AUPB2_Day_Workbook.xlsx) is missing from the website folder.");
+  const { blob, warn } = await buildDayWorkbook(c, students, coursesAll, await res.arrayBuffer());
+  const a = document.createElement("a"); a.href = URL.createObjectURL(blob);
+  a.download = `${c.s.centreName || "AUPB2"} Day ${c.date}.xlsx`; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
+  return warn;
+}
+
+// ------------------------------------------------------------ IMPORT
+export async function readDayWorkbook(file, c, students) {
+  const XLSX = window.XLSX;
+  const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
+  const need = ["QP", "AS", "INV", "ABS", "RCV", "Staff"];
+  for (const n of need) if (!wb.Sheets[n]) throw new Error(`This is not an ${c.s.centreName || "AUPB2"} day workbook (sheet ${n} is missing).`);
+  const val = (sh, ref) => { const x = wb.Sheets[sh][ref]; if (!x || x.v === undefined || x.v === null) return null; return typeof x.v === "string" ? x.v.trim() || null : x.v; };
+  const numv = (x) => (x === null || x === "" ? null : isFinite(Number(x)) ? Number(x) : null);
+  const str = (x) => (x === null ? "" : String(x).trim());
+  const warn = [];
+  let date = val("QP", "AN3") || val("QP", "C3");
+  if (typeof date === "number") { const d = new Date(Math.round((date - 25569) * 86400000)); date = `${String(d.getUTCDate()).padStart(2, "0")}.${String(d.getUTCMonth() + 1).padStart(2, "0")}.${d.getUTCFullYear()}`; }
+  date = str(date);
+  const rooms = Array.from({ length: NROOM }, (_, k) => str(val("QP", ROOMCOL(k) + 3)));
+  const staffWB = {}; for (let r = 5; r <= 365; r++) { const n = str(val("Staff", "B" + r)); if (n) staffWB[n] = str(val("Staff", "A" + r)); }
+  const out = { date, qp: [], as: [], inv: [], abs: [], recv: [], alloc: [], warn };
+  for (const sh of SHIFTS) {
+    const allocs = c.d.allocations.filter((a) => a.shift === sh);
+    for (let i = 0; i < NQP; i++) {
+      const r = QP0[sh] + i; const code = str(val("QP", "D" + r)); if (!code) continue;
+      out.qp.push({ shift: sh, course_code: code, received: numv(val("QP", "Z" + r)), received_back: numv(val("QP", "AC" + r)), paper_id: str(val("QP", "AG" + r)) || null, remarks: str(val("QP", "AH" + r)) || null });
+      rooms.forEach((rm, k) => { const n = numv(val("QP", ROOMCOL(k) + r)); if (rm && n) out.alloc.push({ shift: sh, room: rm, course_code: code, program: "", exam_type: "Regular", students: n, source: "excel" }); });
+    }
+    rooms.forEach((rm, k) => {
+      if (!rm) return; const r = AS0[sh] + k;
+      const e = { shift: sh, room: rm, series_from: numv(val("AS", "G" + r)), series_to: numv(val("AS", "H" + r)), separate: str(val("AS", "K" + r)) || null,
+        blank: str(val("AS", "R" + r)) || null, damaged: str(val("AS", "U" + r)) || null, replacement: str(val("AS", "X" + r)) || null, ufm: str(val("AS", "AB" + r)) || null };
+      if (Object.entries(e).some(([key, x]) => !["shift", "room"].includes(key) && x !== null)) out.as.push(e);
+      for (let s = 0; s < 4; s++) {
+        const name = str(val("INV", "H" + (INV0[sh] + 4 * k + s))); if (!name) continue;
+        const st = c.staff.find((x) => x.name === name);
+        out.inv.push({ shift: sh, room: rm, slot: s + 1, staff_code: st ? st.code : staffWB[name] || "", staff_name: name });
+      }
+    });
+    // receiving: translate datesheet program names back to the seating-plan names
+    const groupsOf = (room, course) => [...new Set(allocs.filter((a) => a.room === room && a.course_code === course).map((a) => a.program || ""))];
+    const back = (room, course, dsName) => {
+      const g = groupsOf(room, course); if (g.length <= 1) return g[0] ?? dsName;
+      const hit = allocs.find((a) => a.room === room && a.course_code === course && dsProgramOf(a, students) === dsName);
+      return hit ? hit.program || "" : dsName;
+    };
+    const addRecv = (room, course, prog, rec) => { if (!room || !course || rec === null) return; out.recv.push({ shift: sh, room, course_code: course, program: back(room, course, prog), received: rec }); };
+    for (let i = 0; i < NPAIR; i++) { const r = RCVP0[sh] + i; const room = str(val("RCV", "A" + r)), course = str(val("RCV", "B" + r));
+      let prog = str(val("RCV", "C" + r)); if (/^Select/.test(prog)) prog = str(val("RCV", "D" + r));
+      const rec = numv(val("RCV", "I" + r));
+      if (rec !== null && !room) warn.push(`RCV row ${r}: received count without room (open and save the file in Excel first).`);
+      addRecv(room, course, prog, rec); }
+    for (let i = 0; i < NSPLIT; i++) { const r = RCVS0[sh] + i; addRecv(str(val("RCV", "A" + r)), str(val("RCV", "B" + r)), str(val("RCV", "D" + r)) || str(val("RCV", "C" + r)), numv(val("RCV", "I" + r))); }
+  }
+  for (let r = 5; r <= 204; r++) {
+    const enr = str(val("ABS", "D" + r)).toUpperCase(); if (!enr) continue;
+    const sh = str(val("ABS", "B" + r)).toUpperCase().startsWith("E") ? "E" : "M";
+    const room = str(val("ABS", "I" + r)), course = str(val("ABS", "G" + r));
+    const allocs = c.d.allocations.filter((a) => a.shift === sh);
+    const loc = locateStudent(enr, course || null, allocs) || locateStudent(enr, null, allocs);
+    out.abs.push({ shift: sh, type: /ufm/i.test(str(val("ABS", "C" + r))) ? "UFM" : "Absent", enrollment: enr, student_name: str(val("ABS", "E" + r)),
+      course_code: course || (loc ? loc.course_code : ""), room: room || (loc ? loc.room : ""), program: loc && (!room || loc.room === room) ? loc.program || "" : str(val("ABS", "F" + r)),
+      omr_serial: str(val("ABS", "J" + r)) || null, remarks: str(val("ABS", "K" + r)) || null });
+  }
+  return out;
+}

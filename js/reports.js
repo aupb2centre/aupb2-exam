@@ -1,0 +1,241 @@
+// AUPB2 – printable reports (HTML, print with the browser; A4, one shift per page)
+import { SHIFTS, SHIFT_NAME, SHIFT_TIME } from "./calc.js";
+import { fmtIv } from "./serials.js";
+
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const v = (x) => (x === null || x === undefined ? "" : x);
+const sum = (a) => a.reduce((s, x) => s + (Number(x) || 0), 0);
+const td = (x, cls = "c") => `<td class="${cls}">${esc(v(x))}</td>`;
+const th = (h) => `<th>${esc(h)}</th>`;
+const sheet = (s, sub) => `<h1>${esc(s.university || "Amity University Punjab")}</h1><h2>${sub}</h2>`;
+const pb = (i) => (i ? '<div class="pb"></div>' : "");
+const sig = (...names) => `<div class="sig">${names.map((n) => `<span>${esc(n)}: ____________________</span>`).join("")}</div>`;
+const listTxt = (L) => (L && L.count ? L.intervals.map(fmtIv).join(", ") : "");
+const shifts = (m, fn) => SHIFTS.filter((sh) => m.shifts[sh].codes.length || m.shifts[sh].abs.length).map((sh, i) => pb(i) + fn(sh, m.shifts[sh])).join("") || "<p>No data for this day yet.</p>";
+
+// ============================================================ DAY REPORTS
+export function qpRoomwise(c) {
+  const rooms = c.m.roomsUsed;
+  return shifts(c.m, (sh, S) => {
+    const T = S.totals;
+    return `${sheet(c.s, `Question Paper and Answer Sheet Details (Centre: ${esc(c.s.centreName)}) (${c.date} ; ${sh})`)}
+    <div class="meta">${SHIFT_NAME[sh]} – ${SHIFT_TIME[sh]}</div>
+    <table><tr>${["S. No.", "Course Code", "Course Name", "Students at Centre", ...rooms, "Total", "QP received from COE", "QP issued to LT's", "Unused", "Received back", "Sent with Answersheets", "In file for COE", "Submitted to COE"].map(th).join("")}</tr>
+    ${S.qp.map((q, i) => `<tr>${td(i + 1)}${td(q.code)}${td(q.name, "")}${td(q.atCentre)}${rooms.map((r) => td(q.rooms[r] || "")).join("")}${td(q.atCentre)}${td(q.received)}${td(q.issued)}${td(q.unused)}${td(q.back)}${td(q.sent)}${td(q.file)}${td(q.submitted)}</tr>`).join("")}
+    <tr class="tot"><td colspan="3">${SHIFT_NAME[sh]} Total</td>${td(T.atCentre)}${rooms.map((r) => td(S.roomStudents[r] || "")).join("")}${td(T.atCentre)}${td(T.received)}${td(T.issued)}${td(T.unused)}${td(T.back)}${td(T.sent)}${td(T.file)}${td(T.submitted)}</tr>
+    <tr><td colspan="4"><b>Room Capacity</b></td>${rooms.map((r) => td(S.capacity[r] || "")).join("")}${td(sum(rooms.map((r) => S.capacity[r])))}<td colspan="7"></td></tr>
+    <tr><td colspan="4"><b>Vacant Seats</b></td>${rooms.map((r) => td((S.capacity[r] || 0) - (S.roomStudents[r] || 0))).join("")}${td(sum(rooms.map((r) => (S.capacity[r] || 0) - (S.roomStudents[r] || 0))))}<td colspan="7"></td></tr>
+    </table>${sig("Question Paper Coordinator", "Centre Superintendent")}`;
+  });
+}
+
+export function handover(c) {
+  return shifts(c.m, (sh, S) => {
+    const T = S.totals;
+    return `${sheet(c.s, `Question Paper (${esc(c.s.centreName)}) – Handover to COE`)}
+    <table><tr>${["Date", "Shift", "Course code", "No. of Question Paper received from COE", "No. of Ques. Paper issued to invigilators / LT's", "No. of unused copies",
+      "No of ques paper received back from invigilators / LT's", "No of Question paper sent with Answersheets", "No of Question paper provided in file for COE", "Total copies submitted to COE"].map(th).join("")}</tr>
+    ${S.qp.map((q, i) => `<tr>${i === 0 ? `<td class="c" rowspan="${S.qp.length}"><b>${c.date}</b></td><td class="c" rowspan="${S.qp.length}"><b>${SHIFT_TIME[sh]}</b></td>` : ""}${td(q.code)}${td(q.received)}${td(q.issued)}${td(q.unused)}${td(q.back)}${td(q.sent)}${td(q.file)}${td(q.submitted)}</tr>`).join("")}
+    <tr class="tot"><td colspan="3">Total (${S.qp.length} courses)</td>${td(T.received)}${td(T.issued)}${td(T.unused)}${td(T.back)}${td(T.sent)}${td(T.file)}${td(T.submitted)}</tr></table>
+    ${sig("Handed over by", "Received by (COE)", "Date")}`;
+  });
+}
+
+export function qpPerforma(c) {
+  return shifts(c.m, (sh, S) => `<h1>AMITY UNIVERSITY PUNJAB</h1><h2>EXAMINATION – ${esc(String(c.s.examName).toUpperCase())}</h2>
+    <div class="meta">QUESTION PAPER PERFORMA – Centre: ${esc(c.s.centreName)} – ${c.date} – ${SHIFT_NAME[sh]}</div>
+    <table><tr><th rowspan="2">DATE/SESSION</th><th rowspan="2">TIME</th><th rowspan="2">SUBJECT CODE</th><th rowspan="2">PAPER ID</th><th colspan="3">DETAIL OF QUESTION PAPERS IN NUMBERS</th><th rowspan="2">REMARKS</th></tr>
+    <tr><th>TOTAL</th><th>USED</th><th>BALANCE</th></tr>
+    ${S.qp.map((q) => `<tr>${td(`${c.date} / ${SHIFT_NAME[sh]}`)}${td(SHIFT_TIME[sh])}${td(q.code)}${td(q.paperId)}${td(q.received)}${td(q.issued)}${td(q.unused)}${td(q.remarks, "")}</tr>`).join("")}
+    <tr class="tot"><td colspan="4">Total</td>${td(S.totals.received)}${td(S.totals.issued)}${td(S.totals.unused)}<td></td></tr></table>
+    ${sig("Sign Centre Suptt", "Sign Dy. Suptt.", "Sign Question paper coordinator")}`);
+}
+
+export function asRegister(c) {
+  return shifts(c.m, (sh, S) => {
+    const rows = S.as.filter((r) => r.students || r.totalIssued);
+    return `${sheet(c.s, `Answer Sheet Issuing Register (Centre: ${esc(c.s.centreName)}) – ${c.date} – ${SHIFT_NAME[sh]} (${SHIFT_TIME[sh]})`)}
+    <table><tr>${["Room No.", "Students", "Serial From – To", "No. (series)", "Box No.", "Separate Serial Nos.", "No.", "Total Issued", "Blank Returned", "Damaged / Cancelled", "Replacement", "UFM / other use", "Net Used"].map(th).join("")}</tr>
+    ${rows.map((r) => `<tr>${td(r.room)}${td(r.students)}${td(r.from ? `${r.from} – ${r.to}` : "")}${td(r.seriesCount || "")}${td(r.seriesBoxes)}${td(listTxt(r.lists.separate), "")}${td(r.lists.separate.count || "")}
+      ${td(r.totalIssued)}${td(r.lists.blank.count ? r.lists.blank.count + ": " + listTxt(r.lists.blank) : "")}${td(r.lists.damaged.count ? r.lists.damaged.count + ": " + listTxt(r.lists.damaged) : "")}
+      ${td(r.lists.replacement.count ? r.lists.replacement.count + ": " + listTxt(r.lists.replacement) : "")}${td(r.lists.ufm.count ? r.lists.ufm.count + ": " + listTxt(r.lists.ufm) : "")}${td(r.net)}</tr>`).join("")}
+    <tr class="tot"><td>Total</td>${td(sum(rows.map((r) => r.students)))}<td></td>${td(sum(rows.map((r) => r.seriesCount)))}<td></td><td></td>${td(sum(rows.map((r) => r.lists.separate.count)))}${td(sum(rows.map((r) => r.totalIssued)))}
+      ${td(sum(rows.map((r) => r.lists.blank.count)))}${td(sum(rows.map((r) => r.lists.damaged.count)))}${td(sum(rows.map((r) => r.lists.replacement.count)))}${td(sum(rows.map((r) => r.lists.ufm.count)))}${td(sum(rows.map((r) => r.net)))}</tr></table>
+    ${sig("Answer Sheet Coordinator", "Centre Superintendent")}`;
+  });
+}
+
+export function omrRecord(c) {
+  return shifts(c.m, (sh, S) => {
+    const rows = S.as.filter((r) => r.students || r.totalIssued);
+    return `<h1>EXAM Centre-${esc(c.s.centreName)}, ${esc(c.s.examName)} – OMR Sheet Record</h1><div class="meta">DATE: ${c.date} &nbsp;&nbsp; Shift: ${SHIFT_TIME[sh]}</div>
+    <table class="tall"><tr>${["S. No.", "Room No.", "Sr. no of OMR Sheets", "No. of Sheets", "Name of Faculty with Emp. Code", "Signature", "No. of Sheets Unused", "Sr. no of OMR Sheets Unused", "Signature", "REMARKS (IF ANY)"].map(th).join("")}</tr>
+    ${rows.map((r, i) => {
+      const ser = [r.from ? `${r.from}-${r.to}` : "", listTxt(r.lists.separate), r.lists.replacement.count ? "Replacement: " + listTxt(r.lists.replacement) : "", r.lists.ufm.count ? "UFM/other: " + listTxt(r.lists.ufm) : ""].filter(Boolean).join(", ");
+      const fac = (S.inv[r.room] || []).map((x) => `${x.staff ? x.staff.name : x.staff_name} (${x.staff_code})`).join(", ");
+      const rem = [r.lists.damaged.count ? "Damaged/cancelled: " + listTxt(r.lists.damaged) : "", r.lists.replacement.count ? "Replacement issued: " + listTxt(r.lists.replacement) : "", r.lists.ufm.count ? "UFM/other use: " + listTxt(r.lists.ufm) : ""].filter(Boolean).join("; ");
+      return `<tr>${td(i + 1)}${td(r.room)}${td(ser, "")}${td(r.totalIssued + r.lists.replacement.count + r.lists.ufm.count || "")}${td(fac, "")}<td></td>${td(r.lists.blank.count || "")}${td(listTxt(r.lists.blank), "")}<td></td>${td(rem, "")}</tr>`; }).join("")}
+    <tr class="tot"><td colspan="3">Total</td>${td(sum(rows.map((r) => r.totalIssued + r.lists.replacement.count + r.lists.ufm.count)))}<td colspan="2"></td>${td(sum(rows.map((r) => r.lists.blank.count)))}<td colspan="3"></td></tr></table>
+    ${sig("Centre Superintendent", "Coordinator")}`;
+  });
+}
+
+export function invigilatorRecord(c) {
+  return shifts(c.m, (sh, S) => {
+    let n = 0;
+    const body = c.m.roomsUsed.filter((r) => S.roomStudents[r] || (S.inv[r] || []).length).map((room) => {
+      const list = S.inv[room].length ? S.inv[room] : [{ staff_code: "", staff_name: "" }];
+      const a = S.as.find((x) => x.room === room) || {};
+      const iss = (a.totalIssued || 0) + ((a.lists && a.lists.replacement.count) || 0) + ((a.lists && a.lists.ufm.count) || 0);
+      const ser = a.from ? `${a.from} – ${a.to}` : "";
+      const floor = (c.rooms.find((r) => r.name === room) || {}).floor || "";
+      return list.map((x, i) => `<tr>${td(++n)}${i === 0 ? `<td class="c" rowspan="${list.length}">${c.date}</td><td class="c" rowspan="${list.length}">${SHIFT_TIME[sh]}</td><td class="c" rowspan="${list.length}">${esc(c.s.block)}</td><td class="c" rowspan="${list.length}">${esc(floor)}</td><td class="c" rowspan="${list.length}"><b>${esc(room)}</b></td>` : ""}
+        ${td(x.staff_code)}${td(x.staff ? x.staff.name : x.staff_name, "")}${td(x.staff ? x.staff.department : "", "")}${i === 0 ? `<td class="c" rowspan="${list.length}">${iss || ""}</td><td class="c" rowspan="${list.length}">${esc(ser)}</td><td rowspan="${list.length}"></td>` : ""}<td></td></tr>`).join("");
+    }).join("");
+    return `${sheet(c.s, `Exam Centre: ${esc(c.s.centreName)} &nbsp; Invigilator Record &nbsp; Date: ${c.date}`)}<div class="meta">Examination:- ${esc(c.s.examName)} – ${SHIFT_NAME[sh]}</div>
+    <table class="tall"><tr>${["S.No", "Date.", "Time.", "Block", "Floor", "Room No.", "Staff Code.", "Invigilator Name.", "Department", "No. of Answersheets Issued", "OMR sheet serial number (1st and last)", "Seating plan", "Signatures"].map(th).join("")}</tr>${body}</table>
+    ${sig("Centre Superintendent")}`;
+  });
+}
+
+export function receivingPerforma(c) {
+  return shifts(c.m, (sh, S) => {
+    let prev = "";
+    const rows = S.recv.map((r) => {
+      const first = r.room !== prev; prev = r.room;
+      const a = S.as.find((x) => x.room === r.room);
+      const ret = first ? (a && a.lists.blank.count ? `${a.lists.blank.count}: ${listTxt(a.lists.blank)}` : "Nil") : "";
+      return `<tr>${td(first ? r.room : "")}${td(r.course)}${td(r.program, "")}${td(r.total)}${td(r.absent)}${td(r.present)}${td(r.umc)}${td(ret, "")}${td(r.received)}<td></td><td></td></tr>`; }).join("");
+    return `<h1>Amity University, Mohali ${esc(c.s.session)}</h1><div class="meta">Date: ${c.date}, Shift: ${SHIFT_TIME[sh]} &nbsp; (Answer sheet Receiving Performa) &nbsp; Centre: ${esc(c.s.centreName)}</div>
+    <table class="tall"><tr>${["Room no.", "Course Code", "Program", "TOTAL STUDENTS", "Absent students", "Present students", "UMC", "Count of OMR sheet returned with Serial no of sheet", "Total No. of Answer sheet Received", "Copy of seating plan with OMR sheet no and absent marked", "Signatures of Invigilators"].map(th).join("")}</tr>
+    ${rows}<tr class="tot"><td colspan="3">Total</td>${td(sum(S.recv.map((r) => r.total)))}${td(sum(S.recv.map((r) => r.absent)))}${td(sum(S.recv.map((r) => r.present)))}${td(sum(S.recv.map((r) => r.umc)))}<td></td>${td(sum(S.recv.map((r) => r.received)))}<td colspan="2"></td></tr></table>
+    ${sig("Centre Superintendent", "Coordinator")}`;
+  });
+}
+
+export function absenteeList(c) {
+  return shifts(c.m, (sh, S) => `${sheet(c.s, `Absentee and UFM Record – Exam Centre: ${esc(c.s.centreName)} – Date: ${c.date} – ${SHIFT_NAME[sh]}`)}
+    <table><tr>${["S. No.", "Type", "Enrollment No.", "Student Name", "Programme", "Course Code", "Room No.", "OMR Sheet Serial (UFM)", "Remarks"].map(th).join("")}</tr>
+    ${S.abs.map((a, i) => `<tr>${td(i + 1)}${td(a.type)}${td(a.enrollment)}${td(a.student_name, "")}${td(a.program, "")}${td(a.course_code)}${td(a.room)}${td(a.omr_serial)}${td(a.remarks, "")}</tr>`).join("") || '<tr><td colspan="9" class="c">Nil</td></tr>'}
+    </table><p class="note">Absent: ${S.abs.filter((a) => a.type === "Absent").length} &nbsp; UFM: ${S.abs.filter((a) => a.type === "UFM").length}</p>${sig("Answer Sheet Coordinator", "Centre Superintendent")}`);
+}
+
+// ============================================================ SUMMARY (ALL DAYS)
+const qpAll = (A) => A.models.flatMap((m) => SHIFTS.flatMap((sh) => m.shifts[sh].qp.map((q) => ({ date: m.date, sh, ...q }))));
+
+export function sumHandover(A) {
+  const Q = qpAll(A); const dates = A.models.filter((m) => SHIFTS.some((sh) => m.shifts[sh].qp.length)).map((m) => m.date);
+  const tot = (k) => sum(Q.map((q) => q[k]));
+  const low = Q.filter((q) => q.file !== null && q.file <= 1);
+  return `<h1>AMITY UNIVERSITY PUNJAB, MOHALI</h1><h2>QUESTION PAPER HANDOVER REPORT</h2><div class="meta">(${esc(A.s.centreName)} Examination Centre)</div>
+  <p class="c" style="text-align:center">Submission of Question Paper Handover Report from ${esc(A.s.centreName)} to COE, AUP Mohali for examinations held from ${dates[0] || "–"} to ${dates[dates.length - 1] || "–"}</p>
+  <h3>1. Consolidated Handover Summary</h3><table>
+  ${[["Examination dates / course-paper entries", `${dates.length} dates / ${Q.length} entries`], ["Question paper copies received from COE", tot("received")], ["Copies issued to invigilators / LT's", tot("issued")],
+    ["Unused copies", tot("unused")], ["Copies received back from invigilators / LT's", tot("back")], ["Copies sent with answer sheets", tot("sent")],
+    ["Copies shown as provided in file for COE", tot("file")], ["Total question paper copies submitted to COE", tot("submitted")]].map(([a, b]) => `<tr><td>${esc(a)}</td>${td(b)}</tr>`).join("")}</table>
+  <h3>2. Reconciliation / Verification</h3><p>• Received from COE: ${tot("issued")} issued + ${tot("unused")} unused = ${tot("issued") + tot("unused")} copies${tot("issued") + tot("unused") === tot("received") ? " (matches)." : " – does NOT match, please check."}<br>• Submitted to COE as per row-wise total: ${tot("submitted")} copies.</p>
+  <h3>3. Date-wise Summary of Question Paper Handover</h3>
+  <table><tr>${["Date", "Course Entries", "Received from COE", "Issued", "Unused", "Received Back", "Sent with Answer Sheets", "Provided in File", "Submitted to COE"].map(th).join("")}</tr>
+  ${dates.map((d) => { const x = Q.filter((q) => q.date === d); return `<tr>${td(d)}${td(x.length)}${["received", "issued", "unused", "back", "sent", "file", "submitted"].map((k) => td(sum(x.map((q) => q[k])))).join("")}</tr>`; }).join("")}
+  <tr class="tot">${td("Grand Total")}${td(Q.length)}${["received", "issued", "unused", "back", "sent", "file", "submitted"].map((k) => td(tot(k))).join("")}</tr></table>
+  <h3>4. Certification</h3><p>It is certified that the above quantities are recorded and reconciled with the maintained handover sheets of ${esc(A.s.centreName)}. The entries where “No. of Question Paper provided in file for COE” is 0 or 1 are listed in the Annexure.</p>
+  <div class="sig"><span>Submitted by: ____________________</span><span>Received by (COE): ____________________</span></div>
+  <div class="pb"></div><h3>Annexure – Course Codes with 0 or 1 in “No. of Question Paper provided in file for COE” (${low.length})</h3>
+  <table><tr>${["S. No.", "Date", "Shift", "Course Code", "Provided in file for COE", "Total submitted to COE"].map(th).join("")}</tr>
+  ${low.map((q, i) => `<tr>${td(i + 1)}${td(q.date)}${td(SHIFT_TIME[q.sh])}${td(q.code)}${td(q.file)}${td(q.submitted)}</tr>`).join("") || '<tr><td colspan="6" class="c">Nil</td></tr>'}</table>`;
+}
+
+export function sumQPRegister(A) {
+  const Q = qpAll(A);
+  return `${sheet(A.s, `Question Paper Handover to COE (${esc(A.s.centreName)}) – all days`)}
+  <table><tr>${["S. No.", "Date", "Shift", "Course code", "Course Name", "Received from COE", "Issued", "Unused", "Received back", "Sent with Answersheets", "In file for COE", "Submitted to COE"].map(th).join("")}</tr>
+  ${Q.map((q, i) => `<tr>${td(i + 1)}${td(q.date)}${td(SHIFT_TIME[q.sh])}${td(q.code)}${td(q.name, "")}${td(q.received)}${td(q.issued)}${td(q.unused)}${td(q.back)}${td(q.sent)}${td(q.file)}${td(q.submitted)}</tr>`).join("")}
+  <tr class="tot"><td colspan="5">Total</td>${["received", "issued", "unused", "back", "sent", "file", "submitted"].map((k) => td(sum(Q.map((q) => q[k])))).join("")}</tr></table>`;
+}
+
+export function sumQPPerforma(A) {
+  const Q = qpAll(A);
+  return `<h1>AMITY UNIVERSITY PUNJAB</h1><h2>EXAMINATION – ${esc(String(A.s.examName).toUpperCase())}</h2><div class="meta">QUESTION PAPER PERFORMA – ${esc(A.s.centreName)} – all days</div>
+  <table><tr><th rowspan="2">DATE/SESSION</th><th rowspan="2">TIME</th><th rowspan="2">SUBJECT CODE</th><th rowspan="2">PAPER ID</th><th colspan="3">DETAIL OF QUESTION PAPERS IN NUMBERS</th><th rowspan="2">REMARKS</th></tr><tr><th>TOTAL</th><th>USED</th><th>BALANCE</th></tr>
+  ${Q.map((q) => `<tr>${td(`${q.date} / ${SHIFT_NAME[q.sh]}`)}${td(SHIFT_TIME[q.sh])}${td(q.code)}${td(q.paperId)}${td(q.received)}${td(q.issued)}${td(q.unused)}${td(q.remarks, "")}</tr>`).join("")}</table>
+  ${sig("Sign Centre Suptt", "Sign Dy. Suptt.", "Sign Question paper coordinator")}`;
+}
+
+export function sumConsumption(A) {
+  const B = A.boxes.filter((b) => b.sheets);
+  const rec = sum(B.map((b) => b.sheets));
+  const minF = B.length ? Math.min(...B.map((b) => b.serial_from)) : "", maxT = B.length ? Math.max(...B.map((b) => b.serial_to)) : "";
+  const rows = A.models.flatMap((m) => SHIFTS.filter((sh) => m.shifts[sh].codes.length).map((sh) => {
+    const S = m.shifts[sh]; const as = S.as.filter((r) => r.totalIssued || r.students);
+    const froms = as.map((r) => r.from).filter(Boolean), tos = as.map((r) => r.to).filter(Boolean);
+    const g = (f) => sum(as.map(f));
+    return { date: m.date, sh, cand: S.totals.atCentre, issued: g((r) => r.totalIssued + r.lists.replacement.count + r.lists.ufm.count), used: g((r) => r.net),
+      from: froms.length ? Math.min(...froms) : "", to: tos.length ? Math.max(...tos) : "", blank: g((r) => r.lists.blank.count), dmg: g((r) => r.lists.damaged.count),
+      repl: g((r) => r.lists.replacement.count), ufm: g((r) => r.lists.ufm.count), sep: g((r) => r.lists.separate.count),
+      absent: S.abs.filter((a) => a.type === "Absent").length, ufmCases: S.abs.filter((a) => a.type === "UFM").length };
+  }));
+  const used = sum(rows.map((r) => r.used)), dmg = sum(rows.map((r) => r.dmg));
+  const rem = (r) => [r.blank && `Unused (blank): ${r.blank}`, r.dmg && `Damaged/cancelled: ${r.dmg}`, r.repl && `Replacement issued: ${r.repl}`, r.ufm && `UFM/other use sheets: ${r.ufm}`,
+    r.absent && `Absent: ${r.absent}`, r.ufmCases && `UFM cases: ${r.ufmCases}`, r.sep && `Separate (non-series) sheets: ${r.sep}`].filter(Boolean).join("; ");
+  return `<h1>Amity University Punjab, Mohali</h1><h2>Performa For Daily Consumption of Answer-Books (36 Pages)</h2><div class="meta">Exam Centre: ${esc(A.s.centreName)} &nbsp; Examination:- ${esc(A.s.examName)}</div>
+  <table><tr><th rowspan="2">Date</th><th rowspan="2">Session</th><th colspan="3">Answer-Books Received</th><th rowspan="2">No of candidates in the session</th><th rowspan="2">No. of Sheets Issued</th><th colspan="3">Answer-Books Consumed</th>
+    <th rowspan="2">Balance / Damage / Missing if any</th><th rowspan="2">Signature of the Coordinator</th><th rowspan="2">Signature of the Centre Superintendent</th><th rowspan="2">Remarks</th></tr>
+    <tr><th>No.</th><th>Serial From</th><th>To</th><th>No.</th><th>Serial From</th><th>To</th></tr>
+  <tr>${td("Received")}${td("Lot")}${td(rec)}${td(minF)}${td(maxT)}<td colspan="9" class="c">NA</td></tr>
+  ${rows.map((r) => `<tr>${td(r.date)}${td(r.sh)}<td></td><td></td><td></td>${td(r.cand)}${td(r.issued)}${td(r.used)}${td(r.from)}${td(r.to)}${td(r.blank + r.dmg)}<td></td><td></td>${td(rem(r), "")}</tr>`).join("")}
+  <tr class="tot"><td colspan="5">Total</td>${td(sum(rows.map((r) => r.cand)))}${td(sum(rows.map((r) => r.issued)))}${td(used)}<td></td><td></td>${td(sum(rows.map((r) => r.blank + r.dmg)))}<td colspan="3">Total consumption = ${used}; remaining sheets = ${rec - used - dmg} + ${dmg} damaged</td></tr></table>
+  <p class="note">Note- One copy of this performa duly filled in should be sent to the Controller of Examination at the end of examination. Balance and damaged sheets to be deposited to the Controller of Examination at the end of examination.</p>`;
+}
+
+export function sumIssueRegister(A) {
+  const rows = A.models.flatMap((m) => SHIFTS.flatMap((sh) => m.shifts[sh].as.filter((r) => r.totalIssued || r.students).map((r) => ({ date: m.date, sh, ...r }))));
+  const bad = rows.filter((r) => r.crossDay && r.crossDay.length).length;
+  return `${sheet(A.s, `OMR / Answer Sheet Issue Register – room-wise, all days (${esc(A.s.centreName)})`)}
+  <p class="note"><b>${bad ? `⚠ ${bad} room entries share serial numbers with another day – see the last column.` : "✔ No serial number is repeated on different days."}</b></p>
+  <table><tr>${["S. No.", "Date", "Shift", "Room", "Students", "Series From – To", "Separate", "Total Issued", "Blank Returned", "Damaged", "Replacement", "UFM / other", "Net Used", "Repeated on another day"].map(th).join("")}</tr>
+  ${rows.map((r, i) => `<tr>${td(i + 1)}${td(r.date)}${td(r.sh)}${td(r.room)}${td(r.students)}${td(r.from ? `${r.from} – ${r.to}` : "")}${td(listTxt(r.lists.separate), "")}${td(r.totalIssued)}
+    ${td(listTxt(r.lists.blank), "")}${td(listTxt(r.lists.damaged), "")}${td(listTxt(r.lists.replacement), "")}${td(listTxt(r.lists.ufm), "")}${td(r.net)}${td((r.crossDay || []).join(", "), "")}</tr>`).join("")}</table>`;
+}
+
+export function sumBoxes(A) {
+  const B = A.boxes;
+  return `${sheet(A.s, `Answer Sheet (OMR) Box Balance – ${esc(A.s.centreName)}`)}
+  <table><tr>${["Box No.", "Date Received", "Serial From", "Serial To", "Sheets", "Issued (all days)", "Blank Returned", "Net Consumed", "Balance", "Check"].map(th).join("")}</tr>
+  ${B.map((b) => `<tr>${td("Box " + b.box_no)}${td(b.received_on)}${td(b.serial_from)}${td(b.serial_to)}${td(b.sheets)}${td(b.issued)}${td(b.blank)}${td(b.net)}${td(b.balance)}${td(b.balance < 0 ? "Over-issued – check serials" : b.balance === 0 ? "Fully used" : "OK")}</tr>`).join("")}
+  <tr class="tot"><td colspan="4">Total (${B.length} boxes)</td>${["sheets", "issued", "blank", "net", "balance"].map((k) => td(sum(B.map((b) => b[k])))).join("")}<td></td></tr></table>`;
+}
+
+export function sumForwarding(A) {
+  const rows = [];
+  for (const m of A.models) for (const sh of SHIFTS) {
+    const S = m.shifts[sh]; const g = {};
+    for (const r of S.recv) { const k = r.course + "|" + r.program; g[k] = g[k] || { course: r.course, program: r.program, total: 0, absent: 0, present: 0, umc: 0, received: 0 };
+      for (const f of ["total", "absent", "present", "umc"]) g[k][f] += r[f]; g[k].received += r.received || 0; }
+    Object.values(g).sort((a, b) => a.course.localeCompare(b.course)).forEach((x) => rows.push({ date: m.date, sh, name: (S.qp.find((q) => q.code === x.course) || {}).name || "", ...x }));
+  }
+  return `${sheet(A.s, `Answer Sheet Forwarding Memo – course-code-wise and program-wise (${esc(A.s.centreName)})`)}
+  <table><tr>${["S. No.", "Date", "Shift", "Course Code", "Course Name", "Program", "Total Students", "Absent", "Present", "UMC", "Answer Sheets Forwarded"].map(th).join("")}</tr>
+  ${rows.map((r, i) => `<tr>${td(i + 1)}${td(r.date)}${td(SHIFT_TIME[r.sh])}${td(r.course)}${td(r.name, "")}${td(r.program, "")}${td(r.total)}${td(r.absent)}${td(r.present)}${td(r.umc)}${td(r.received)}</tr>`).join("")}
+  <tr class="tot"><td colspan="6">Total</td>${["total", "absent", "present", "umc", "received"].map((k) => td(sum(rows.map((r) => r[k])))).join("")}</tr></table>
+  ${sig("Forwarded by (Centre Superintendent)", "Received by", "Date")}`;
+}
+
+export function sumAbsentees(A) {
+  const rows = A.models.flatMap((m) => SHIFTS.flatMap((sh) => m.shifts[sh].abs.map((a) => ({ date: m.date, ...a }))));
+  return `${sheet(A.s, `Absentee and UFM Record – ${esc(A.s.centreName)} – all days`)}<p class="note">Absent: ${rows.filter((r) => r.type === "Absent").length} &nbsp; UFM: ${rows.filter((r) => r.type === "UFM").length}</p>
+  <table><tr>${["S. No.", "Date", "Shift", "Type", "Enrollment No.", "Student Name", "Programme", "Course Code", "Room", "OMR Serial (UFM)", "Remarks"].map(th).join("")}</tr>
+  ${rows.map((a, i) => `<tr>${td(i + 1)}${td(a.date)}${td(a.shift)}${td(a.type)}${td(a.enrollment)}${td(a.student_name, "")}${td(a.program, "")}${td(a.course_code)}${td(a.room)}${td(a.omr_serial)}${td(a.remarks, "")}</tr>`).join("")}</table>`;
+}
+
+export function sumDuties(A) {
+  const map = {};
+  for (const m of A.models) for (const sh of SHIFTS) for (const [room, list] of Object.entries(m.shifts[sh].inv)) for (const x of list) {
+    const k = x.staff_code || x.staff_name; if (!k) continue;
+    const e = map[k] = map[k] || { code: x.staff_code, name: x.staff ? x.staff.name : x.staff_name, dept: x.staff ? x.staff.department : "", M: 0, E: 0, dates: [] };
+    e[sh] += 1; if (!e.dates.includes(m.date)) e.dates.push(m.date);
+  }
+  const rows = Object.values(map).sort((a, b) => a.name.localeCompare(b.name));
+  return `${sheet(A.s, `Invigilator Duty Summary – ${esc(A.s.centreName)} – ${esc(A.s.examName)}`)}<p class="note">Total duties: ${sum(rows.map((r) => r.M + r.E))} · different invigilators: ${rows.length}</p>
+  <table><tr>${["S. No.", "Emp Code", "Invigilator Name", "Department", "Morning duties", "Evening duties", "Total duties", "Dates"].map(th).join("")}</tr>
+  ${rows.map((r, i) => `<tr>${td(i + 1)}${td(r.code)}${td(r.name, "")}${td(r.dept, "")}${td(r.M)}${td(r.E)}${td(r.M + r.E)}${td(r.dates.join(", "), "")}</tr>`).join("")}</table>`;
+}

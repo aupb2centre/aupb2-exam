@@ -1,0 +1,196 @@
+// AUPB2 – data layer. Same API for Supabase (real use) and an in-browser demo store (testing / training).
+export const USER_DOMAIN = "aupb2.example.com";
+export const TABLES = ["app_settings", "profiles", "rooms", "staff", "courses", "students", "days", "allocations", "invigilations",
+  "qp_entries", "boxes", "as_issues", "absentees", "receiving", "audit_log"];
+const KEYS = {
+  app_settings: ["key"], profiles: ["id"], rooms: ["name"], staff: ["code"], courses: ["date", "shift", "code"],
+  students: ["date", "shift", "enrollment"], days: ["date"], allocations: ["id"], invigilations: ["id"],
+  qp_entries: ["date", "shift", "course_code"], boxes: ["box_no"], as_issues: ["date", "shift", "room"],
+  absentees: ["id"], receiving: ["date", "shift", "room", "course_code", "program"], audit_log: ["id"],
+};
+
+const nice = (e) => {
+  const m = (e && (e.message || e.error_description || e.error)) || String(e);
+  if (/row-level security|permission denied/i.test(m)) return "You do not have permission for this (or the day is locked).";
+  if (/Invalid login credentials/i.test(m)) return "Wrong username or password.";
+  if (/Failed to fetch|NetworkError/i.test(m)) return "No connection to the server. Check the internet and try again.";
+  return m;
+};
+
+// ---------------------------------------------------------------- Supabase
+function supabaseDB(cfg) {
+  const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseKey, { auth: { persistSession: true } });
+  let profile = null;
+  const chk = ({ data, error }) => { if (error) throw new Error(nice(error)); return data; };
+  const applyMatch = (q, match) => { for (const [k, v] of Object.entries(match || {})) q = Array.isArray(v) ? q.in(k, v) : q.eq(k, v); return q; };
+  return {
+    mode: "supabase",
+    async signIn(username, password) {
+      const email = username.includes("@") ? username : `${username.trim().toLowerCase()}@${USER_DOMAIN}`;
+      chk(await sb.auth.signInWithPassword({ email, password }));
+      return this.loadProfile(username);
+    },
+    async loadProfile(usernameHint) {
+      const { data: { user } } = await sb.auth.getUser();
+      if (!user) return null;
+      let p = (await sb.from("profiles").select("*").eq("id", user.id).maybeSingle()).data;
+      if (!p) {   // very first sign-in of the centre: becomes admin if no admin exists yet
+        const uname = (usernameHint || user.email.split("@")[0]).toLowerCase();
+        const r = chk(await sb.rpc("claim_first_admin", { p_username: uname, p_full_name: "Centre Supdt" }));
+        if (r === "ok") p = (await sb.from("profiles").select("*").eq("id", user.id).maybeSingle()).data;
+      }
+      if (!p || !p.active) { await sb.auth.signOut(); throw new Error("This account has no access. Ask the Centre Supdt to create or enable it."); }
+      profile = p; return p;
+    },
+    async restore() { const { data: { session } } = await sb.auth.getSession(); return session ? this.loadProfile() : null; },
+    async signOut() { await sb.auth.signOut(); profile = null; },
+    async changePassword(pw) { chk(await sb.auth.updateUser({ password: pw })); },
+    profile: () => profile,
+    async select(table, match = {}, order = null) {
+      const out = []; const page = 1000;
+      for (let from = 0; ; from += page) {
+        let q = applyMatch(sb.from(table).select("*"), match);
+        if (order) for (const o of [].concat(order)) q = q.order(o);
+        const rows = chk(await q.range(from, from + page - 1));
+        out.push(...rows); if (rows.length < page) break;
+      }
+      return out;
+    },
+    async upsert(table, rows) {
+      rows = [].concat(rows); if (!rows.length) return [];
+      const out = [];
+      for (let i = 0; i < rows.length; i += 500)
+        out.push(...chk(await sb.from(table).upsert(rows.slice(i, i + 500), { onConflict: KEYS[table].join(",") }).select()));
+      return out;
+    },
+    async insert(table, rows) {
+      rows = [].concat(rows); if (!rows.length) return [];
+      const out = [];
+      for (let i = 0; i < rows.length; i += 500) out.push(...chk(await sb.from(table).insert(rows.slice(i, i + 500)).select()));
+      return out;
+    },
+    async update(table, match, patch) { return chk(await applyMatch(sb.from(table).update(patch), match).select()); },
+    async remove(table, match) { if (!Object.keys(match).length) throw new Error("refusing to delete without a filter"); chk(await applyMatch(sb.from(table).delete(), match)); },
+    async rpc(name, args) { return chk(await sb.rpc(name, args)); },
+    async users(action, payload = {}) {
+      const { data, error } = await sb.functions.invoke("admin-users", { body: { action, ...payload } });
+      if (error) {
+        let msg = error.message;
+        try { const b = await error.context.json(); msg = b.error || msg; } catch (_) { /* keep */ }
+        if (/Failed to send|not found|404/i.test(msg)) msg = "The user-management function is not installed yet (see the setup guide, part 'admin-users').";
+        throw new Error(msg);
+      }
+      if (data && data.error) throw new Error(data.error);
+      return data;
+    },
+  };
+}
+
+// ---------------------------------------------------------------- Demo (browser only)
+function demoDB() {
+  const LS = "aupb2-demo-db";
+  let S;
+  try { S = JSON.parse(localStorage.getItem(LS) || "null"); } catch (_) { S = null; }
+  if (!S) {
+    S = { seq: 1, users: [
+      { id: "u-admin", username: "admin", password: "demo", full_name: "Centre Supdt (demo)", role: "admin", active: true },
+      { id: "u-deputy", username: "deputy", password: "demo", full_name: "Deputy Supdt (demo)", role: "deputy", active: true },
+      { id: "u-qp", username: "qp", password: "demo", full_name: "QP Coordinator (demo)", role: "qp", active: true },
+      { id: "u-as", username: "as", password: "demo", full_name: "Answer Sheet Coordinator (demo)", role: "as", active: true }] };
+    TABLES.forEach((t) => (S[t] = []));
+  }
+  const save = () => { try { localStorage.setItem(LS, JSON.stringify(S)); } catch (_) { /* storage full or blocked: keep in memory */ } };
+  let profile = null;
+  const key = (t, r) => KEYS[t].map((k) => r[k]).join("|");
+  const matches = (r, m) => Object.entries(m || {}).every(([k, v]) => (Array.isArray(v) ? v.includes(r[k]) : r[k] === v));
+  const managers = ["admin", "deputy"];
+  const can = (t, r) => {
+    const role = profile && profile.role;
+    if (!role) return false;
+    const locked = r && r.date && S.days.some((d) => d.date === r.date && d.locked);
+    if (["allocations", "invigilations", "qp_entries", "as_issues", "absentees", "receiving"].includes(t) && locked) return false;
+    if (managers.includes(role)) return true;
+    if (t === "qp_entries") return role === "qp";
+    if (["as_issues", "absentees", "receiving", "boxes"].includes(t)) return role === "as";
+    return false;
+  };
+  const deny = () => { throw new Error("You do not have permission for this (or the day is locked)."); };
+  const log = (tbl, action, detail) => { S.audit_log.push({ id: S.seq++, at: new Date().toISOString(), user_id: profile && profile.id, username: profile && profile.username, tbl, action, detail }); };
+  return {
+    mode: "demo",
+    async signIn(username, password) {
+      const u = S.users.find((x) => x.username === username.trim().toLowerCase() && x.password === password);
+      if (!u) throw new Error("Wrong username or password. (Demo users: admin, deputy, qp, as – password: demo)");
+      if (!u.active) throw new Error("This account has no access. Ask the Centre Supdt to create or enable it.");
+      profile = { ...u }; delete profile.password; sessionStorage.setItem("aupb2-demo-user", u.id); return profile;
+    },
+    async restore() { const id = sessionStorage.getItem("aupb2-demo-user"); const u = S.users.find((x) => x.id === id && x.active); if (!u) return null; profile = { ...u }; delete profile.password; return profile; },
+    async signOut() { sessionStorage.removeItem("aupb2-demo-user"); profile = null; },
+    async changePassword(pw) { S.users.find((x) => x.id === profile.id).password = pw; save(); },
+    profile: () => profile,
+    async select(t, match = {}, order = null) {
+      if (t === "profiles") return S.users.filter((u) => managers.includes(profile.role) || u.id === profile.id).map(({ password, ...u }) => u);
+      if (t === "audit_log" && !managers.includes(profile.role)) return [];
+      let rows = S[t].filter((r) => matches(r, match)).map((r) => ({ ...r }));
+      if (order) { const os = [].concat(order); rows.sort((a, b) => { for (const o of os) { if (a[o] < b[o]) return -1; if (a[o] > b[o]) return 1; } return 0; }); }
+      return rows;
+    },
+    async upsert(t, rows) {
+      rows = [].concat(rows); const out = [];
+      const idx = new Map(S[t].map((x, i) => [key(t, x), i]));
+      for (const r0 of rows) {
+        if (!can(t, r0)) deny();
+        const r = { ...r0 };
+        if (KEYS[t][0] === "id" && r.id == null) r.id = S.seq++;
+        const k = key(t, r); const i = idx.get(k);
+        if (i !== undefined) S[t][i] = { ...S[t][i], ...r }; else { idx.set(k, S[t].length); S[t].push(r); }
+        out.push({ ...r });
+      }
+      if (rows.length && !["students", "courses"].includes(t)) log(t, "UPSERT", rows.length === 1 ? rows[0] : { rows: rows.length });
+      save(); return out;
+    },
+    async insert(t, rows) { rows = [].concat(rows).map((r) => { const x = { ...r }; delete x.id; return x; }); return this.upsert(t, rows); },
+    async update(t, match, patch) {
+      const hit = S[t].filter((r) => matches(r, match));
+      for (const r of hit) { if (!can(t, r)) deny(); Object.assign(r, patch); }
+      if (hit.length) log(t, "UPDATE", { match, patch });
+      save(); return hit.map((r) => ({ ...r }));
+    },
+    async remove(t, match) {
+      if (!Object.keys(match).length) throw new Error("refusing to delete without a filter");
+      const hit = S[t].filter((r) => matches(r, match));
+      for (const r of hit) if (!can(t, r)) deny();
+      S[t] = S[t].filter((r) => !matches(r, match));
+      if (hit.length && !["students", "courses"].includes(t)) log(t, "DELETE", { match, rows: hit.length });
+      save();
+    },
+    async rpc(name, args) {
+      if (name === "wipe_exam_data") {
+        if (!managers.includes(profile.role)) deny();
+        if (args.confirm_text !== "DELETE ALL EXAM DATA") throw new Error("Confirmation text does not match");
+        ["receiving", "absentees", "as_issues", "qp_entries", "invigilations", "allocations", "days", "students", "courses", "boxes", "audit_log"].forEach((t) => (S[t] = []));
+        save(); return "All exam data deleted";
+      }
+      throw new Error("unknown function " + name);
+    },
+    async users(action, p = {}) {
+      if (!managers.includes(profile.role)) throw new Error("Only the Centre Supdt or Deputy can manage users.");
+      if (action === "list") return { users: S.users.map(({ password, ...u }) => u) };
+      if (action === "create") {
+        if (S.users.some((u) => u.username === p.username)) throw new Error("This username already exists.");
+        if (String(p.password || "").length < 6) throw new Error("Password must have at least 6 characters.");
+        S.users.push({ id: "u-" + S.seq++, username: p.username, password: p.password, full_name: p.full_name, role: p.role, active: true });
+      } else if (action === "reset_password") { if (String(p.password || "").length < 6) throw new Error("Password must have at least 6 characters."); S.users.find((u) => u.id === p.id).password = p.password; }
+      else if (action === "update") { const u = S.users.find((x) => x.id === p.id); if (p.id === profile.id && p.active === false) throw new Error("You cannot switch off your own account."); Object.assign(u, Object.fromEntries(Object.entries(p).filter(([k]) => ["role", "active", "full_name"].includes(k)))); }
+      else if (action === "delete") { if (p.id === profile.id) throw new Error("You cannot delete your own account."); S.users = S.users.filter((u) => u.id !== p.id); }
+      log("users", action, { ...p, password: undefined }); save(); return { ok: true };
+    },
+    resetDemo() { localStorage.removeItem(LS); sessionStorage.removeItem("aupb2-demo-user"); },
+  };
+}
+
+export function createDB(cfg) {
+  const demo = new URLSearchParams(location.search).has("demo") || !cfg || !cfg.supabaseUrl;
+  return demo ? demoDB() : supabaseDB(cfg);
+}
+export { nice as niceError };

@@ -164,7 +164,7 @@ function vSetup() {
       <td><button class="small sec" data-act="delrow" data-t="allocations" data-id="${a.id}" ${dis(mgr)}>✕</button></td></tr>`).join("")}
     </table></div>${mgr && !locked() ? `<button class="small sec" style="margin-top:6px" data-act="addalloc" data-sh="${sh}">+ Add seating row</button>` : ""}`;
   };
-  return `<h2>Day Setup – ${esc(A.date)}</h2><p class="sub">Load the seating plan and invigilation duties PDFs. Only rows for our rooms${A.settings.floorFilter ? " on the " + esc(A.settings.floorFilter) : ""} are kept.</p>
+  return `<h2>Day Setup – ${esc(A.date)}</h2><p class="sub">Load the seating plan and invigilation duties PDFs. Only rows for the rooms in Settings → Rooms are kept (same room number and same floor); the centre name printed in the PDF is ignored.</p>
    ${lockBanner()}
    ${mgr ? `<div class="card"><div class="row"><b>Day status:</b> ${A.day && A.day.locked ? `<span class="pill lock">Locked by ${esc(A.day.locked_by || "")}</span> <button data-act="lock" data-on="0" class="sec">Unlock day</button>` : '<span class="pill">Open</span> <button data-act="lock" data-on="1">Lock day (no more changes)</button>'}</div></div>` : ""}
    ${mgr && !locked() ? `<div class="card"><div class="drop"><b>Choose PDF files</b> (seating plan and/or invigilation duties, morning or evening – several at once is fine)<br><br>
@@ -175,6 +175,13 @@ function vSetup() {
    ${SHIFTS.map(allocTable).join("")}`;
 }
 
+function noRoomsMsg(all) {
+  // explain why nothing matched: same room number but on another floor?
+  const keys = new Set(A.rooms.map((r) => roomKey(r.name)));
+  const near = [...new Set((all || []).filter((r) => keys.has(r.room)).map((r) => `${r.room} (${r.floor || "no floor"})`))];
+  return near.length ? `No rows for our rooms. The PDF has ${near.join(", ")} – check the floor written for these rooms in Settings → Rooms.`
+    : "No rows for our rooms in this PDF (none of the room numbers in Settings → Rooms appear in it).";
+}
 async function readPDF(file) {
   const pdfjs = await import("./vendor/pdf.min.mjs");
   pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.mjs", import.meta.url).href;
@@ -182,15 +189,15 @@ async function readPDF(file) {
   const text = pages.flat().map((i) => i.str).join(" ");
   const roomsList = A.rooms.map((r) => r.name);
   if (/Seating Plan/i.test(text) || /Course Code/i.test(text)) {
-    const s = parseSeating(pages); const ours = filterOurs(s.lines, roomsList, A.settings.floorFilter);
+    const s = parseSeating(pages); const ours = filterOurs(s.lines, A.rooms, A.settings.floorFilter);
     const warn = [...s.warnings]; if (s.date && s.date !== A.date) warn.push(`This PDF is for ${s.date}, not ${A.date}.`);
-    if (!ours.length) warn.push("No rows for our rooms in this PDF.");
+    if (!ours.length) warn.push(noRoomsMsg(s.lines || s.rows));
     return { file: file.name, type: "seat", date: s.date, shift: s.shift, total: s.lines.length, ours, warn };
   }
   if (/Invigilator/i.test(text)) {
-    const s = parseInvigilation(pages); const ours = filterOurs(s.rows, roomsList, A.settings.floorFilter);
+    const s = parseInvigilation(pages); const ours = filterOurs(s.rows, A.rooms, A.settings.floorFilter);
     const warn = [...s.warnings]; if (s.date && s.date !== A.date) warn.push(`This PDF is for ${s.date}, not ${A.date}.`);
-    if (!ours.length) warn.push("No rows for our rooms in this PDF.");
+    if (!ours.length) warn.push(noRoomsMsg(s.lines || s.rows));
     return { file: file.name, type: "inv", date: s.date, shift: s.shift, total: s.rows.length, ours, warn };
   }
   return { file: file.name, type: "", total: 0, ours: [], warn: ["This PDF is not a seating plan or an invigilation duty list."] };
@@ -525,7 +532,7 @@ function vSettings() {
   if (T === "centre") {
     const S = A.settings;
     const f = (k, label, help = "") => `<label style="display:block;margin:8px 0"><b>${label}</b><br><input name="${k}" value="${esc(S[k])}" style="width:100%;max-width:520px;padding:6px">${help ? `<div class="help">${help}</div>` : ""}</label>`;
-    body = `<form data-form="settings" class="card">${f("centreName", "Exam centre name")}${f("block", "Block")}${f("floorFilter", "Floor of our rooms (as printed in the PDFs)", "Only PDF rows on this floor and in our room list are used. Leave empty to use the room list only.")}
+    body = `<form data-form="settings" class="card">${f("centreName", "Exam centre name")}${f("block", "Block")}${f("floorFilter", "Default floor", "Used only for rooms that have no floor written in Settings → Rooms. Each room's own floor is what counts.")}
       ${f("centreOffice", "Centre office room")}${f("university", "University")}${f("examName", "Examination name")}${f("session", "Session (e.g. ESE (2026-2027 Odd Semester))")}${f("boxSize", "Answer sheets per box")}
       <button type="submit">Save</button></form>`;
   } else if (T === "rooms") {

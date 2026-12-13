@@ -134,9 +134,23 @@ export function parseInvigilation(pages) {
   return out;
 }
 
-// keep only our centre's rooms (and floor, if given)
-export function filterOurs(rows, roomNames, floorText) {
-  const keys = new Set(roomNames.map(roomKey));
-  const fl = String(floorText || "").trim().toLowerCase();
-  return rows.filter((r) => keys.has(r.room) && (!fl || String(r.floor || "").toLowerCase().includes(fl)));
+// "Fifth Floor", "5th floor", "FLOOR 5" -> "5";  "Ground Floor" -> "0"
+const WORDS = { ground: 0, first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10,
+  eleventh: 11, twelfth: 12, basement: -1, lower: -1 };
+export function floorKey(s) {
+  const t = String(s || "").toLowerCase();
+  const d = t.match(/(-?\d+)/); if (d) return String(Number(d[1]));
+  for (const [w, n] of Object.entries(WORDS)) if (new RegExp("\\b" + w + "\\b").test(t)) return String(n);
+  return t.replace(/floor|\s+/g, "");
+}
+// keep only the rows of our rooms: room number must be in the room list, and – if that room has a floor
+// written in the room list – the floor printed in the PDF must be the same floor. The centre name in the PDF is ignored.
+// rooms: [{name, floor}] (or plain names); defaultFloor is used for rooms without a floor of their own.
+export function filterOurs(rows, rooms, defaultFloor) {
+  const want = new Map(rooms.map((r) => (typeof r === "string" ? [roomKey(r), ""] : [roomKey(r.name), r.floor || ""])));
+  return rows.filter((r) => {
+    if (!want.has(r.room)) return false;
+    const fl = want.get(r.room) || defaultFloor || "";
+    return !fl || !r.floor || floorKey(r.floor) === floorKey(fl);
+  });
 }

@@ -70,12 +70,12 @@ const NAV = [
   ["qp", "Question Papers", () => canQP()], ["as", "Answer Sheets", () => canAS()], ["abs", "Absentees & UFM", () => canAS()],
   ["recv", "Answer Sheet Receiving", () => canAS()], ["inv", "Invigilators", () => true],
   ["reports", "Day Reports & Excel", () => true, "Reports"], ["summary", "Summary (all days)", () => true],
-  ["boxes", "Answer Sheet Boxes", () => canAS(), "Centre"], ["settings", "Settings & Users", () => isMgr()], ["account", "My Account", () => true],
+  ["boxes", "Answer Sheet Boxes", () => canAS(), "Centre"], ["track", "Track a Serial No.", () => true], ["settings", "Settings & Users", () => isMgr()], ["account", "My Account", () => true],
 ];
 function render() {
   if (!A.user) return renderLogin();
   const views = { dashboard: vDashboard, setup: vSetup, qp: vQP, as: vAS, abs: vAbs, recv: vRecv, inv: vInv, reports: vReports,
-    summary: vSummary, boxes: vBoxes, settings: vSettings, account: vAccount };
+    summary: vSummary, boxes: vBoxes, track: vTrack, settings: vSettings, account: vAccount };
   if (!NAV.find((n) => n[0] === A.view && n[2]())) A.view = "dashboard";
   const dayOpts = sortDates(A.days.map((d) => d.date));
   const y = window.scrollY;
@@ -117,7 +117,7 @@ function renderLogin() {
 // ---------------------------------------------------------------- dashboard
 function vDashboard() {
   if (!A.date) return `<h2>Welcome</h2><p class="sub">${esc(A.settings.examName)}</p>${needDay()}
-    ${isMgr() && !A.dsDates.length ? '<div class="banner info">First time? Go to <b>Settings & Users</b> and import the datesheet (exam report), rooms and staff list.</div>' : ""}`;
+    ${isMgr() && !A.dsDates.length ? '<div class="banner info">First time? Go to <b>Settings & Users</b> and check the rooms and staff list. Importing the datesheet (exam report) is optional – it adds course and student names.</div>' : ""}`;
   const M = A.model;
   const shiftCard = (sh) => {
     const S = M.shifts[sh];
@@ -320,8 +320,11 @@ function vAbs() {
       <label>Enrollment no. <input name="enrollment" value="${esc(f.enrollment || "")}" data-act="absenrol" style="min-width:170px" required ${f.looked ? "" : "autofocus"}></label>
       <button type="button" class="sec" data-act="abslookup">Look up</button></div>
       ${f.looked ? `<div class="row" style="margin-top:8px">
-        <span>${f.student ? `<b>${esc(f.student.name)}</b> · ${esc(f.student.course_code)} · ${esc(f.student.program)}` : '<span class="st warn">Not found in the datesheet for this date and shift – fill course and room yourself.</span>'}</span></div>
+        <span>${f.student ? `<b>${esc(f.student.name)}</b> · ${esc(f.student.course_code)} · ${esc(f.student.program)}`
+          : f.room0 ? `<span class="st ok">Found in the seating plan: ${esc(f.course)} · ${esc(f.room0)} · ${esc(f.program)}</span>${A.dsDates.length ? "" : ' <span class="help">(no datesheet imported – type the name if you want it on the reports)</span>'}`
+          : '<span class="st warn">Not found in the seating plan' + (A.dsDates.length ? " or the datesheet" : "") + ' for this shift – check the number, or fill course and room yourself.</span>'}</span></div>
         <div class="row" style="margin-top:8px">
+        <label>Student name <input name="student_name" value="${esc(f.student ? f.student.name : f.student_name || "")}"></label>
         <label>Course <input name="course" value="${esc(f.course || "")}" required></label>
         <label>Room <select name="room">${A.model.roomsUsed.map((r) => `<option ${r === f.room ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></label>
         <label>Program <select name="program">${(progs.length ? progs : [f.program || ""]).map((p) => `<option ${p === f.program ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></label>
@@ -342,7 +345,7 @@ async function absLookup(form) {
   const allocs = A.d.allocations.filter((a) => a.shift === fd.shift);
   const loc = locateStudent(e, s ? s.course_code : null, allocs) || locateStudent(e, null, allocs);
   A.absForm = { ...fd, enrollment: e, looked: true, student: s || null, course: s ? s.course_code : loc ? loc.course_code : "",
-    room: loc ? loc.room : A.model.roomsUsed[0], program: loc ? loc.program : "" };
+    room: loc ? loc.room : A.model.roomsUsed[0], room0: loc ? loc.room : "", program: loc ? loc.program : "" };
   render();
 }
 
@@ -444,6 +447,76 @@ function vSummary() {
    <div class="card"><b>Invigilators</b><div class="row" style="margin-top:8px">${b("s_duty", "Invigilator Duty Summary")}</div></div>`;
 }
 
+// ---------------------------------------------------------------- track a serial number
+const KIND = { series: "Issued to the room (series)", separate: "Issued to the room (separate serial)", replacement: "Issued as replacement sheet",
+  ufm: "Issued for UFM / other use", blank: "Returned unused (blank)", damaged: "Damaged / cancelled" };
+function vTrack() {
+  const T = A.track || {};
+  const res = T.result;
+  let body = "";
+  if (res) {
+    body = res.serials.map((x) => `<div class="card"><h3 style="margin:0 0 6px">Serial ${x.n}</h3>
+      <p><b>${esc(x.verdict)}</b></p>
+      <p class="help">Box: ${x.box != null ? "<b>Box " + x.box + "</b>" + (x.boxDate ? " (received " + esc(x.boxDate) + ")" : "") : '<span class="st warn">not in any box in the box register</span>'}</p>
+      ${x.hits.length ? `<div class="tw"><table class="t"><tr><th>Date</th><th>Shift</th><th>Room</th><th>What happened</th><th>Entry in the register</th><th>Invigilators</th></tr>
+        ${x.hits.map((h) => `<tr><td>${esc(h.date)}</td><td>${SHIFT_NAME[h.shift]}</td><td><b>${esc(h.room)}</b></td><td>${esc(KIND[h.kind])}</td><td class="mono">${esc(h.entry)}</td><td>${esc(h.inv)}</td></tr>`).join("")}</table></div>` : ""}
+      ${x.ufm.length ? `<p>UFM case(s) with this OMR serial: ${x.ufm.map((u) => `${esc(u.enrollment)} ${esc(u.student_name || "")} – ${esc(u.course_code)}, ${esc(u.date)} ${SHIFT_NAME[u.shift]}, ${esc(u.room)}`).join("; ")}</p>` : ""}</div>`).join("");
+    if (res.more) body += `<p class="help">Showing the first 50 serial numbers only – narrow the range to see the rest.</p>`;
+    if (res.ranges.length) body = `<div class="card"><b>Summary for ${esc(T.q)}</b><div class="tw" style="margin-top:6px"><table class="t"><tr><th>Serials</th><th>Date</th><th>Shift</th><th>Room</th><th>What happened</th><th>No.</th></tr>
+      ${res.ranges.map((r) => `<tr><td class="mono">${esc(r.iv)}</td><td>${esc(r.date)}</td><td>${SHIFT_NAME[r.shift]}</td><td>${esc(r.room)}</td><td>${esc(KIND[r.kind])}</td><td class="n">${r.n}</td></tr>`).join("")}</table></div></div>` + body;
+  }
+  return `<h2>Track a Serial No.</h2><p class="sub">Find on which day, in which shift and room an answer sheet was used, and from which box. All exam days are searched.</p>
+    <div class="card"><form data-form="track" class="row"><label>Answer sheet serial no. <input name="q" value="${esc(T.q || "")}" style="min-width:300px" placeholder="47260000123  or  47260000100-150" autofocus required></label>
+    <button type="submit">Search</button><span class="help">One number, a range (47260000100-150) or several numbers with commas.</span></form></div>${body}`;
+}
+async function doTrack(q) {
+  const L = parseList(q);
+  if (!L.intervals.length) throw new Error("Type a serial number, e.g. 47260000123");
+  const [issues, abs, invs, boxes] = await Promise.all([db.select("as_issues"), db.select("absentees", { type: "UFM" }), db.select("invigilations"), db.select("boxes")]);
+  const recs = [];
+  for (const r of issues) {
+    const f = Number(r.series_from), t = seriesTo(f, Number(r.series_to));
+    if (f && t >= f) recs.push({ r, kind: "series", ivs: [{ from: f, to: t }], entry: `${f} – ${t}` });
+    for (const k of ["separate", "replacement", "ufm", "blank", "damaged"]) { const pl = parseList(r[k]); if (pl.count) recs.push({ r, kind: k, ivs: pl.intervals, entry: r[k] }); }
+  }
+  const invOf = (r) => invs.filter((i) => i.date === r.date && i.shift === r.shift && i.room === r.room).sort((a, b) => (a.slot || 0) - (b.slot || 0))
+    .map((i) => { const s = A.staff.find((x) => x.code === i.staff_code); return (s ? s.name : i.staff_name) || i.staff_code; }).join(", ");
+  const dk = (d) => d.split(".").reverse().join(""); const SR = { M: 0, E: 1 };
+  const order = { series: 0, separate: 0, replacement: 0, ufm: 0, blank: 1, damaged: 1 };
+  // range summary
+  const ranges = [];
+  for (const q0 of L.intervals) for (const x of recs) for (const iv of x.ivs) {
+    const a = Math.max(q0.from, iv.from), b = Math.min(q0.to, iv.to);
+    if (a <= b) ranges.push({ iv: a === b ? String(a) : `${a} – ${b}`, a, date: x.r.date, shift: x.r.shift, room: x.r.room, kind: x.kind, n: b - a + 1 });
+  }
+  ranges.sort((p, q2) => p.a - q2.a || dk(p.date).localeCompare(dk(q2.date)) || SR[p.shift] - SR[q2.shift] || order[p.kind] - order[q2.kind]);
+  // per serial details (first 50)
+  const nums = []; for (const iv of L.intervals) for (let n = iv.from; n <= iv.to && nums.length <= 50; n++) nums.push(n);
+  const serials = nums.slice(0, 50).map((n) => {
+    const hits = recs.filter((x) => x.ivs.some((iv) => n >= iv.from && n <= iv.to))
+      .map((x) => ({ date: x.r.date, shift: x.r.shift, room: x.r.room, kind: x.kind, entry: x.entry, inv: invOf(x.r) }))
+      .sort((p, q2) => dk(p.date).localeCompare(dk(q2.date)) || SR[p.shift] - SR[q2.shift] || order[p.kind] - order[q2.kind]);
+    const box = boxOf(n, boxes); const bx = boxes.find((b) => b.box_no === box);
+    const ufm = abs.filter((u) => parseList(u.omr_serial).intervals.some((iv) => n >= iv.from && n <= iv.to));
+    const iss = hits.filter((h) => order[h.kind] === 0), back = hits.filter((h) => order[h.kind] === 1);
+    const where = (h) => `${h.date} ${SHIFT_NAME[h.shift]}, room ${h.room}`;
+    let verdict;
+    if (!hits.length) verdict = box != null ? `Not issued yet – still in Box ${box}.` : "Not found anywhere – not issued and not in the box register.";
+    else if (iss.length > 1 && new Set(iss.map(where)).size > 1) verdict = `⚠ Entered as issued more than once: ${[...new Set(iss.map(where))].join(" and ")} – please check the registers.`;
+    else if (!iss.length) verdict = `Shown as ${back.map((h) => KIND[h.kind].toLowerCase()).join(" / ")} on ${where(back[0])}, but not entered as issued.`;
+    else {
+      const b = back.find((h) => where(h) === where(iss[0]));
+      verdict = `Used on ${where(iss[0])}` + (iss[0].kind === "replacement" ? " (as replacement sheet)" : iss[0].kind === "ufm" ? " (for UFM / other use)" : "") +
+        (b ? (b.kind === "blank" ? " – returned unused (blank)." : " – damaged / cancelled.") : " – used by a student.");
+      const later = hits.filter((h) => dk(h.date) > dk(iss[0].date) || (h.date === iss[0].date && SR[h.shift] > SR[iss[0].shift]));
+      if (later.length && !b) verdict += " ⚠ Also appears later: " + later.map(where).join(", ");
+    }
+    return { n, hits, box, boxDate: bx && bx.received_on ? bx.received_on : "", ufm, verdict };
+  });
+  A.track = { q, result: { serials, ranges: L.intervals.length === 1 && L.intervals[0].from === L.intervals[0].to ? [] : ranges, more: nums.length > 50 } };
+  render();
+}
+
 // ---------------------------------------------------------------- settings
 function vSettings() {
   const tabs = [["centre", "Centre"], ["rooms", "Rooms"], ["staff", "Staff list"], ["datesheet", "Datesheet"], ["users", "Users"], ["log", "Activity log"], ["data", "Delete data"]];
@@ -476,8 +549,9 @@ function vSettings() {
         return `<tr><td>${esc(s.code)}</td><td><input class="wide" data-t="staff" data-k="${k}" data-f="name" value="${esc(s.name)}"></td><td><input data-t="staff" data-k="${k}" data-f="department" value="${esc(s.department)}"></td>
         <td>${esc(s.designation)}</td><td>${esc(s.mobile)}</td><td>${esc(s.email)}</td><td>${esc(s.source)}</td><td><button class="small sec" data-act="delstaff" data-code="${esc(s.code)}">✕</button></td></tr>`; }).join("")}</table></div>`;
   } else if (T === "datesheet") {
-    body = `<div class="card"><p>Import the university's exam report (the .xls/.xlsx with Date, Time From, CourseCode, CourseName, sEnrollmentNo, sFirstName, Program …).
-      It gives course names, strengths and the student list used for absentees. Importing again replaces the previous datesheet.</p>
+    body = `<div class="card"><p><b>Optional.</b> If the university sends the exam report (the .xls/.xlsx with Date, Time From, CourseCode, CourseName, sEnrollmentNo, sFirstName, Program …), import it here.
+      It adds course names, total strengths and student names. <b>Without it everything still works</b>: courses, rooms, programs and enrollment ranges come from the seating-plan PDFs,
+      absentees are found by their enrollment number in the seating plan, and only the course and student names stay empty (you can type a student's name on the Absentees page). Importing again replaces the previous datesheet.</p>
       <p><b>Now loaded:</b> ${A.dsDates.length} exam dates (${A.dsDates[0] || "–"} to ${A.dsDates[A.dsDates.length - 1] || "–"}), ${A.coursesAll.length} course-shift entries.</p>
       <label class="btn">Choose datesheet file… <input type="file" accept=".xls,.xlsx,.csv" data-act="dsimp" style="display:none"></label>
       <div id="dsprog" class="help" style="margin-top:8px">${esc(A.dsMsg || "")}</div></div>`;
@@ -489,7 +563,7 @@ function vSettings() {
         <td><select data-act="ufield" data-id="${u.id}" data-f="active" ${u.id === A.user.id ? "disabled" : ""}><option value="1" ${u.active ? "selected" : ""}>Yes</option><option value="0" ${u.active ? "" : "selected"}>No</option></select></td>
         <td><input type="password" placeholder="min. 6 characters" id="pw-${u.id}"> <button class="small" data-act="upw" data-id="${u.id}">Set</button></td>
         <td>${u.id === A.user.id ? "(you)" : `<button class="small danger" data-act="udel" data-id="${u.id}" data-name="${esc(u.username)}">Delete</button>`}</td></tr>`).join("")}</table></div>
-      <form data-form="user" class="card row" style="margin-top:12px"><b>New user:</b><label>Username <input name="username" required pattern="[a-zA-Z0-9._-]{3,30}"></label>
+      <form data-form="user" class="card row" style="margin-top:12px"><b>New user:</b><label>Username <input name="username" required pattern="[a-zA-Z0-9._\\-]{3,30}" placeholder="e.g. deputy" title="3–30 characters: letters, digits, dot, dash or underscore – no spaces or @"></label>
       <label>Name <input name="full_name"></label><label>Role <select name="role">${Object.entries(ROLE_NAME).map(([k, n]) => `<option value="${k}">${n}</option>`).join("")}</select></label>
       <label>Password <input name="password" type="password" minlength="6" required></label><button type="submit">Create</button></form>`;
   } else if (T === "log") {
@@ -698,7 +772,7 @@ const forms = {
     if (!cur.looked || String(fd.enrollment).trim().toUpperCase() !== cur.enrollment) return absLookup(f);   // Enter after typing = look up
     const st0 = cur.student;
     await db.insert("absentees", [{ date: A.date, shift: fd.shift, type: fd.type, enrollment: String(fd.enrollment).trim().toUpperCase(), course_code: fd.course,
-      room: fd.room, program: fd.program || "", student_name: st0 ? st0.name : "", omr_serial: fd.omr_serial, remarks: fd.remarks }]);
+      room: fd.room, program: fd.program || "", student_name: String(fd.student_name || (st0 ? st0.name : "")).trim(), omr_serial: fd.omr_serial, remarks: fd.remarks }]);
     A.absForm = { shift: fd.shift, type: fd.type }; toast("Added."); await refresh();
     const i = document.querySelector('input[name="enrollment"]'); if (i) i.focus();
   },
@@ -711,6 +785,7 @@ const forms = {
   async staff(f) { const fd = Object.fromEntries(new FormData(f)); await db.upsert("staff", [{ ...fd, source: "manual" }]); A.staff = await db.select("staff", {}, "name"); render(); },
   async user(f) { const fd = Object.fromEntries(new FormData(f)); await db.users("create", fd); toast("User created."); A.users = (await db.users("list")).users; render(); },
   async wipe(f) { const c = new FormData(f).get("c"); if (!confirm("Really delete ALL exam data? This cannot be undone.")) return; toast(await db.rpc("wipe_exam_data", { confirm_text: c })); await loadRefs(); A.date = null; render(); },
+  async track(f) { await doTrack(String(new FormData(f).get("q") || "").trim()); },
   async mypw(f) { const fd = new FormData(f); if (fd.get("p1") !== fd.get("p2")) throw new Error("The two passwords are different."); await db.changePassword(fd.get("p1")); toast("Password changed."); f.reset(); },
 };
 document.addEventListener("click", (ev) => {

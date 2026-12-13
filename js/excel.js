@@ -81,6 +81,7 @@ const excelDate = (iso) => { if (!iso) return null; const d = new Date(String(is
 
 // ------------------------------------------------------------ EXPORT
 export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
+  const pgSeat = {};
   const JSZip = window.JSZip;
   const zip = await JSZip.loadAsync(templateBuf);
   const files = {};
@@ -176,11 +177,25 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
   for (const [name, map] of Object.entries(E)) zip.file(P[name], editSheet(await get(name), map));
 
   // ---- datesheet sheets (CourseList all dates; ProgList and Students for this day)
+  // without a datesheet: course list from the seating plan of this day (names unknown)
+  if (!coursesAll.some((x) => x.date === c.date)) {
+    const add = {};
+    for (const a of c.d.allocations) { const k = `${a.shift}|${a.course_code}`;
+      add[k] = add[k] || { date: c.date, shift: a.shift, code: a.course_code, name: "-", total: 0, programs: new Set() };
+      add[k].total += Number(a.students) || 0; if (a.program) add[k].programs.add(a.program); }
+    coursesAll = coursesAll.concat(Object.values(add).map((x) => ({ ...x, programs: [...x.programs].join("; ") })));
+  }
   const cl = coursesAll.slice().sort((a, b) => `${a.date}|${a.shift}|${a.code}`.localeCompare(`${b.date}|${b.shift}|${b.code}`))
     .sort((a, b) => (a.date + "|" + a.shift).localeCompare(b.date + "|" + b.shift));
   zip.file(P.CourseList, fillDataSheet(await get("CourseList"), 11, cl.map((x) => [`${x.date}|${x.shift}|${x.code}`, `${x.date}|${x.shift}`, x.code, x.date, x.name || "", x.total ?? null, 0, 0, SHIFT_TIME[x.shift], "", x.programs || ""])));
   const day = students.filter((x) => x.date === c.date);
-  const pg = {}; day.forEach((x) => { const k = `${x.date}|${x.shift}|${x.course_code}`; pg[k] = pg[k] || {}; pg[k][x.program] = (pg[k][x.program] || 0) + 1; });
+  // absentees not in the datesheet (or no datesheet at all): add them so the ABS sheet finds them
+  for (const a of c.d.absentees) if (!day.some((x) => x.shift === a.shift && x.enrollment === a.enrollment))
+    day.push({ date: c.date, shift: a.shift, enrollment: a.enrollment, name: a.student_name || "-", program: dsProg(a.shift, a.room, a.course_code, a.program), course_code: a.course_code, institute: "", status: "" });
+  // ProgList: without a datesheet, use the seating-plan programs
+  if (!students.some((x) => x.date === c.date)) for (const a of c.d.allocations) {
+    const k = `${c.date}|${a.shift}|${a.course_code}`; pgSeat[k] = pgSeat[k] || {}; pgSeat[k][a.program || ""] = (pgSeat[k][a.program || ""] || 0) + (Number(a.students) || 0); }
+  const pg = pgSeat; students.filter((x) => x.date === c.date).forEach((x) => { const k = `${x.date}|${x.shift}|${x.course_code}`; pg[k] = pg[k] || {}; pg[k][x.program] = (pg[k][x.program] || 0) + 1; });
   const pl = []; Object.keys(pg).sort().forEach((k) => { const [d, , code] = k.split("|"); Object.keys(pg[k]).sort().forEach((p) => pl.push([k, d, code, p, pg[k][p]])); });
   zip.file(P.ProgList, fillDataSheet(await get("ProgList"), 5, pl));
   const cname = Object.fromEntries(coursesAll.map((x) => [`${x.date}|${x.shift}|${x.code}`, x.name]));

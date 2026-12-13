@@ -57,7 +57,7 @@ export function buildDay(d) {
         r.sent = Math.min(5, avail); r.file = Math.min(2, Math.max(0, avail - r.sent)); r.submitted = avail - r.sent - r.file;
       }
       r.status = received === null ? "Enter QP received" : received < atCentre ? `QP short: ${atCentre - received}` : !r.paperId ? "Enter Paper ID" : "OK";
-      if (!courseInfo[code]) r.status = "Not in datesheet – check code";
+      if (!courseInfo[code] && Object.keys(courseInfo).length) r.status = "Not in datesheet – check code";   // only when a datesheet was imported
       return r;
     });
     // ---------- answer sheets

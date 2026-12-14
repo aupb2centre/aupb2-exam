@@ -1,6 +1,6 @@
 // AUPB2 Exam Centre – main application
 import { createDB, niceError } from "./db.js";
-import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent } from "./calc.js";
+import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent, inRange } from "./calc.js";
 import { parseList, seriesTo, boxOf } from "./serials.js";
 import { pdfPages, parseSeating, parseInvigilation, filterOurs, roomKey } from "./pdfparse.js";
 import * as R from "./reports.js";
@@ -71,12 +71,12 @@ const NAV = [
   ["qp", "Question Papers", () => canQP()], ["as", "Answer Sheets", () => canAS()], ["abs", "Absentees & UFM", () => canAS()],
   ["recv", "Answer Sheet Receiving", () => canAS()], ["inv", "Invigilators", () => true],
   ["reports", "Day Reports & Excel", () => true, "Reports"], ["summary", "Summary (all days)", () => true],
-  ["boxes", "Answer Sheet Boxes", () => canAS(), "Centre"], ["track", "Track a Serial No.", () => true], ["settings", "Settings & Users", () => isMgr()], ["account", "My Account", () => true],
+  ["boxes", "Answer Sheet Boxes", () => canAS(), "Centre"], ["student", "Find a Student", () => true], ["track", "Track a Serial No.", () => true], ["settings", "Settings & Users", () => isMgr()], ["account", "My Account", () => true],
 ];
 function render() {
   if (!A.user) return renderLogin();
   const views = { dashboard: vDashboard, setup: vSetup, qp: vQP, as: vAS, abs: vAbs, recv: vRecv, inv: vInv, reports: vReports,
-    summary: vSummary, boxes: vBoxes, track: vTrack, settings: vSettings, account: vAccount };
+    summary: vSummary, boxes: vBoxes, track: vTrack, student: vStudent, settings: vSettings, account: vAccount };
   if (!NAV.find((n) => n[0] === A.view && n[2]())) A.view = "dashboard";
   const dayOpts = sortDates(A.days.map((d) => d.date));
   const y = window.scrollY;
@@ -538,6 +538,51 @@ async function doTrack(q) {
   render();
 }
 
+// ---------------------------------------------------------------- find a student (by enrollment / roll number)
+function vStudent() {
+  const F = A.findStu || {}; const res = F.res;
+  let body = "";
+  if (res) {
+    const p = res.person;
+    body = `<div class="card"><h3 style="margin:0 0 8px">${esc(F.q)}${p.name ? " – " + esc(p.name) : ""}</h3>
+      <div class="grid">${[["Name", p.name], ["Programme", p.program], ["Institute", p.institute], ["Status", p.status]].filter((x) => x[1])
+        .map(([k, val]) => `<div class="stat" style="text-align:left"><span>${k}</span><b style="font-size:15px">${esc(val)}</b></div>`).join("") ||
+        `<p class="help">${A.dsDates.length ? "This roll number is not in the imported datesheet." : "No datesheet imported – name and programme come only from the seating plan below."}</p>`}</div></div>
+      ${res.rows.length ? `<div class="tw"><table class="t"><tr><th>Date</th><th>Shift</th><th>Time</th><th>Course</th><th>Course name</th><th>Programme</th><th>Type</th><th>Block</th><th>Floor</th><th>Room</th><th>Status</th></tr>
+        ${res.rows.map((r) => `<tr style="${r.date === A.date ? "background:#EAF3FB" : ""}"><td><b>${esc(r.date)}</b></td><td>${SHIFT_NAME[r.shift]}</td><td>${SHIFT_TIME[r.shift]}</td><td>${esc(r.course)}</td><td>${esc(r.courseName)}</td>
+        <td>${esc(r.program)}</td><td>${esc(r.examType)}</td><td>${esc(r.block)}</td><td>${esc(r.floor)}</td><td><b>${esc(r.room)}</b></td><td>${r.abs ? st(r.abs) : r.room ? st("Seated here") : r.loaded ? st("Not seated at our centre") : '<span class="help">Seating plan not loaded yet</span>'}</td></tr>`).join("")}</table></div>`
+        : `<div class="card"><span class="st warn">Not found in any seating plan${A.dsDates.length ? " or datesheet" : ""} of this centre.</span> Check the roll number. Seating is known only for days whose seating-plan PDF has been loaded.</div>`}`;
+  }
+  return `<h2>Find a Student</h2><p class="sub">Type a roll (enrollment) number to see the student's details and, for every exam day loaded so far, the course, room and floor where the student sits. The chosen exam day is highlighted.</p>
+    <div class="card"><form data-form="student" class="row"><label>Roll / enrollment no. <input name="q" value="${esc(F.q || "")}" style="min-width:240px;text-transform:uppercase" placeholder="e.g. A26701826013" autofocus required></label>
+    <button type="submit">Search</button></form></div>${body}`;
+}
+async function doStudent(q) {
+  if (q.length < 4) throw new Error("Type the full roll number.");
+  const [allocs, studs, abs] = await Promise.all([db.select("allocations"), db.select("students", { enrollment: q }), db.select("absentees", { enrollment: q })]);
+  const dk = (d) => d.split(".").reverse().join(""); const SR = { M: 0, E: 1 };
+  const cname = (date, sh, code) => (A.coursesAll.find((c) => c.date === date && c.shift === sh && c.code === code) || {}).name || "";
+  const floorOf = (room) => (A.rooms.find((r) => r.name === room) || {}).floor || "";
+  const rows = [];
+  // seated: every seating-plan row whose enrollment range contains the roll number (same course as the datesheet when known)
+  for (const a of allocs) {
+    if (!inRange(q, a.enrol_from, a.enrol_to)) continue;
+    const ds = studs.find((x) => x.date === a.date && x.shift === a.shift);
+    if (ds && ds.course_code && ds.course_code !== a.course_code) continue;
+    const ab = abs.find((x) => x.date === a.date && x.shift === a.shift);
+    rows.push({ date: a.date, shift: a.shift, course: a.course_code, courseName: cname(a.date, a.shift, a.course_code), program: a.program, examType: a.exam_type || "",
+      block: A.settings.block || "", floor: floorOf(a.room), room: a.room, abs: ab ? (ab.type === "UFM" ? "UFM case" : "Absent") : "" });
+  }
+  // exams in the datesheet without a seat at our centre
+  for (const x of studs) if (!rows.some((r) => r.date === x.date && r.shift === x.shift))
+    rows.push({ date: x.date, shift: x.shift, course: x.course_code, courseName: cname(x.date, x.shift, x.course_code), program: x.program, examType: "", block: "", floor: "", room: "", abs: "",
+      loaded: allocs.some((a) => a.date === x.date && a.shift === x.shift) });
+  rows.sort((a, b) => dk(a.date).localeCompare(dk(b.date)) || SR[a.shift] - SR[b.shift]);
+  const s0 = studs[0] || {}; const ab0 = abs.find((x) => x.student_name) || {};
+  const person = { name: s0.name || ab0.student_name || "", program: s0.program || (rows.find((r) => r.program) || {}).program || "", institute: s0.institute || "", status: s0.status || "" };
+  A.findStu = { q, res: { person, rows } }; render();
+}
+
 // ---------------------------------------------------------------- settings
 function vSettings() {
   const tabs = [["centre", "Centre"], ["rooms", "Rooms"], ["staff", "Staff list"], ["datesheet", "Datesheet"], ["users", "Users"], ["log", "Activity log"], ["data", "Delete data"]];
@@ -808,6 +853,7 @@ const forms = {
   async staff(f) { const fd = Object.fromEntries(new FormData(f)); await db.upsert("staff", [{ ...fd, source: "manual" }]); A.staff = await db.select("staff", {}, "name"); render(); },
   async user(f) { const fd = Object.fromEntries(new FormData(f)); await db.users("create", fd); toast("User created."); A.users = (await db.users("list")).users; render(); },
   async wipe(f) { const c = new FormData(f).get("c"); if (!confirm("Really delete ALL exam data? This cannot be undone.")) return; toast(await db.rpc("wipe_exam_data", { confirm_text: c })); await loadRefs(); A.date = null; render(); },
+  async student(f) { await doStudent(String(new FormData(f).get("q") || "").trim().toUpperCase()); },
   async track(f) { await doTrack(String(new FormData(f).get("q") || "").trim()); },
   async mypw(f) { const fd = new FormData(f); if (fd.get("p1") !== fd.get("p2")) throw new Error("The two passwords are different."); await db.changePassword(fd.get("p1")); toast("Password changed."); f.reset(); },
 };

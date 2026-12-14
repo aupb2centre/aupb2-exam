@@ -141,7 +141,9 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
   for (const sh of SHIFTS) rooms.forEach((rm, k) => {
     const e = (S[sh].as.find((x) => x.room === rm) || {}).raw || {}; const r = AS0[sh] + k; const A = ed("AS");
     A.set("G" + r, e.series_from ? Number(e.series_from) : null); A.set("H" + r, e.series_to ? Number(e.series_to) : null);
-    A.set("K" + r, e.separate || null); A.set("R" + r, e.blank || null); A.set("U" + r, e.damaged || null); A.set("X" + r, e.replacement || null); A.set("AB" + r, e.ufm || null);
+    // blank and UFM include the serials from the Absentees page
+    const asr = S[sh].as.find((x) => x.room === rm); const lt = (L) => (L && L.count ? L.intervals.map((iv) => (iv.from === iv.to ? String(iv.from) : `${iv.from}-${iv.to}`)).join(", ") : null);
+    A.set("K" + r, e.separate || null); A.set("R" + r, asr ? lt(asr.lists.blank) : e.blank || null); A.set("U" + r, e.damaged || null); A.set("X" + r, e.replacement || null); A.set("AB" + r, asr ? lt(asr.lists.ufm) : e.ufm || null);
   });
   // ---- INV
   for (const sh of SHIFTS) rooms.forEach((rm, k) => {
@@ -157,7 +159,8 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
   const absRows = c.d.absentees.slice().sort((a, b) => a.shift.localeCompare(b.shift) || a.id - b.id);
   if (absRows.length > 200) warn.push("Only 200 absentee/UFM rows fit in the workbook.");
   absRows.slice(0, 200).forEach((a, i) => { const r = 5 + i; const A = ed("ABS");
-    A.set("B" + r, a.shift); A.set("C" + r, a.type); A.set("D" + r, a.enrollment); A.set("I" + r, a.room); A.set("J" + r, a.omr_serial || null); A.set("K" + r, a.remarks || null); });
+    A.set("B" + r, a.shift); A.set("C" + r, a.type); A.set("D" + r, a.enrollment); A.set("I" + r, a.room); A.set("J" + r, a.omr_serial || null);
+    A.set("K" + r, [a.type === "UFM" && a.new_serial ? "New sheet: " + a.new_serial : "", a.remarks || ""].filter(Boolean).join("; ") || null); });
   // ---- RCV (pair rows follow the QP sheet: room by room, courses in QP order)
   for (const sh of SHIFTS) {
     let p = 0, s = 0;
@@ -225,6 +228,12 @@ export async function exportDayWorkbook(c, students, coursesAll) {
 }
 
 // ------------------------------------------------------------ IMPORT
+// remarks may carry "New sheet: 4726…" (UFM sheet given against the seized one)
+function splitNew(k) {
+  const m = k.match(/New sheet:\s*([0-9 ,\-]+)/i);
+  const rest = k.replace(/New sheet:\s*[0-9 ,\-]+;?\s*/i, "").trim();
+  return { new_serial: m ? m[1].trim().replace(/[,\s]+$/, "") : null, remarks: rest || null };
+}
 export async function readDayWorkbook(file, c, students) {
   const XLSX = window.XLSX;
   const wb = XLSX.read(await file.arrayBuffer(), { type: "array" });
@@ -281,7 +290,7 @@ export async function readDayWorkbook(file, c, students) {
     const loc = locateStudent(enr, course || null, allocs) || locateStudent(enr, null, allocs);
     out.abs.push({ shift: sh, type: /ufm/i.test(str(val("ABS", "C" + r))) ? "UFM" : "Absent", enrollment: enr, student_name: str(val("ABS", "E" + r)),
       course_code: course || (loc ? loc.course_code : ""), room: room || (loc ? loc.room : ""), program: loc && (!room || loc.room === room) ? loc.program || "" : str(val("ABS", "F" + r)),
-      omr_serial: str(val("ABS", "J" + r)) || null, remarks: str(val("ABS", "K" + r)) || null });
+      omr_serial: str(val("ABS", "J" + r)) || null, ...splitNew(str(val("ABS", "K" + r))) });
   }
   return out;
 }

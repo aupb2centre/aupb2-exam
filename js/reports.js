@@ -10,14 +10,14 @@ const th = (h) => `<th>${esc(h)}</th>`;
 const sheet = (s, sub) => `<h1>${esc(s.university || "Amity University Punjab")}</h1><h2>${sub}</h2>`;
 const pb = (i) => (i ? '<div class="pb"></div>' : "");
 const sig = (...names) => `<div class="sig">${names.map((n) => `<span>${esc(n)}: ____________________</span>`).join("")}</div>`;
+const ufmTxt = (a) => [a.omr_serial ? "Seized: " + a.omr_serial : "", a.new_serial ? "New: " + a.new_serial : ""].filter(Boolean).join("; ");
 const listTxt = (L) => (L && L.count ? L.intervals.map(fmtIv).join(", ") : "");
 const shifts = (m, fn) => SHIFTS.filter((sh) => m.shifts[sh].codes.length || m.shifts[sh].abs.length).map((sh, i) => pb(i) + fn(sh, m.shifts[sh])).join("") || "<p>No data for this day yet.</p>";
 
 // ============================================================ DAY REPORTS
 export function qpRoomwise(c) {
-  const rooms = c.m.roomsUsed;
   return shifts(c.m, (sh, S) => {
-    const T = S.totals;
+    const T = S.totals; const rooms = S.rooms;
     return `${sheet(c.s, `Question Paper and Answer Sheet Details (Centre: ${esc(c.s.centreName)}) (${c.date} ; ${sh})`)}
     <div class="meta">${SHIFT_NAME[sh]} – ${SHIFT_TIME[sh]}</div>
     <table><tr>${["S. No.", "Course Code", "Course Name", "Students at Centre", ...rooms, "Total", "QP received from COE", "QP issued to LT's", "Unused", "Received back", "Sent with Answersheets", "In file for COE", "Submitted to COE"].map(th).join("")}</tr>
@@ -58,7 +58,7 @@ export function asRegister(c) {
     <table><tr>${["Room No.", "Students", "Serial From – To", "No. (series)", "Box No.", "Separate Serial Nos.", "No.", "Total Issued", "Blank Returned", "Damaged / Cancelled", "Replacement", "UFM / other use", "Net Used"].map(th).join("")}</tr>
     ${rows.map((r) => `<tr>${td(r.room)}${td(r.students)}${td(r.from ? `${r.from} – ${r.to}` : "")}${td(r.seriesCount || "")}${td(r.seriesBoxes)}${td(listTxt(r.lists.separate), "")}${td(r.lists.separate.count || "")}
       ${td(r.totalIssued)}${td(r.lists.blank.count ? r.lists.blank.count + ": " + listTxt(r.lists.blank) : "")}${td(r.lists.damaged.count ? r.lists.damaged.count + ": " + listTxt(r.lists.damaged) : "")}
-      ${td(r.lists.replacement.count ? r.lists.replacement.count + ": " + listTxt(r.lists.replacement) : "")}${td(r.lists.ufm.count ? r.lists.ufm.count + ": " + listTxt(r.lists.ufm) : "")}${td(r.net)}</tr>`).join("")}
+      ${td(r.lists.replacement.count ? r.lists.replacement.count + ": " + listTxt(r.lists.replacement) : "")}${td([r.lists.ufm.count ? r.lists.ufm.count + ": " + listTxt(r.lists.ufm) : "", ...(r.ufmPairs || []).map((u) => `(UFM ${u.enrollment}: seized ${u.seized || "?"} → new ${u.given || "none"})`)].filter(Boolean).join(" "))}${td(r.net)}</tr>`).join("")}
     <tr class="tot"><td>Total</td>${td(sum(rows.map((r) => r.students)))}<td></td>${td(sum(rows.map((r) => r.seriesCount)))}<td></td><td></td>${td(sum(rows.map((r) => r.lists.separate.count)))}${td(sum(rows.map((r) => r.totalIssued)))}
       ${td(sum(rows.map((r) => r.lists.blank.count)))}${td(sum(rows.map((r) => r.lists.damaged.count)))}${td(sum(rows.map((r) => r.lists.replacement.count)))}${td(sum(rows.map((r) => r.lists.ufm.count)))}${td(sum(rows.map((r) => r.net)))}</tr></table>
     ${sig("Answer Sheet Coordinator", "Centre Superintendent")}`;
@@ -73,7 +73,7 @@ export function omrRecord(c) {
     ${rows.map((r, i) => {
       const ser = [r.from ? `${r.from}-${r.to}` : "", listTxt(r.lists.separate), r.lists.replacement.count ? "Replacement: " + listTxt(r.lists.replacement) : "", r.lists.ufm.count ? "UFM/other: " + listTxt(r.lists.ufm) : ""].filter(Boolean).join(", ");
       const fac = (S.inv[r.room] || []).map((x) => `${x.staff ? x.staff.name : x.staff_name} (${x.staff_code})`).join(", ");
-      const rem = [r.lists.damaged.count ? "Damaged/cancelled: " + listTxt(r.lists.damaged) : "", r.lists.replacement.count ? "Replacement issued: " + listTxt(r.lists.replacement) : "", r.lists.ufm.count ? "UFM/other use: " + listTxt(r.lists.ufm) : ""].filter(Boolean).join("; ");
+      const rem = [r.lists.damaged.count ? "Damaged/cancelled: " + listTxt(r.lists.damaged) : "", r.lists.replacement.count ? "Replacement issued: " + listTxt(r.lists.replacement) : "", r.lists.ufm.count ? "UFM/other use: " + listTxt(r.lists.ufm) : "", ...(r.ufmPairs || []).map((u) => `UFM ${u.enrollment}: seized ${u.seized || "?"} → new ${u.given || "none"}`)].filter(Boolean).join("; ");
       return `<tr>${td(i + 1)}${td(r.room)}${td(ser, "")}${td(r.totalIssued + r.lists.replacement.count + r.lists.ufm.count || "")}${td(fac, "")}<td></td>${td(r.lists.blank.count || "")}${td(listTxt(r.lists.blank), "")}<td></td>${td(rem, "")}</tr>`; }).join("")}
     <tr class="tot"><td colspan="3">Total</td>${td(sum(rows.map((r) => r.totalIssued + r.lists.replacement.count + r.lists.ufm.count)))}<td colspan="2"></td>${td(sum(rows.map((r) => r.lists.blank.count)))}<td colspan="3"></td></tr></table>
     ${sig("Centre Superintendent", "Coordinator")}`;
@@ -83,7 +83,7 @@ export function omrRecord(c) {
 export function invigilatorRecord(c) {
   return shifts(c.m, (sh, S) => {
     let n = 0;
-    const body = c.m.roomsUsed.filter((r) => S.roomStudents[r] || (S.inv[r] || []).length).map((room) => {
+    const body = Object.keys(S.inv).sort((a, b) => (S.rooms.indexOf(a) + 1 || 999) - (S.rooms.indexOf(b) + 1 || 999)).filter((r) => S.roomStudents[r] || (S.inv[r] || []).length).map((room) => {
       const list = S.inv[room].length ? S.inv[room] : [{ staff_code: "", staff_name: "" }];
       const a = S.as.find((x) => x.room === room) || {};
       const iss = (a.totalIssued || 0) + ((a.lists && a.lists.replacement.count) || 0) + ((a.lists && a.lists.ufm.count) || 0);
@@ -115,8 +115,8 @@ export function receivingPerforma(c) {
 
 export function absenteeList(c) {
   return shifts(c.m, (sh, S) => `${sheet(c.s, `Absentee and UFM Record – Exam Centre: ${esc(c.s.centreName)} – Date: ${c.date} – ${SHIFT_NAME[sh]}`)}
-    <table><tr>${["S. No.", "Type", "Enrollment No.", "Student Name", "Programme", "Course Code", "Room No.", "OMR Sheet Serial (UFM)", "Remarks"].map(th).join("")}</tr>
-    ${S.abs.map((a, i) => `<tr>${td(i + 1)}${td(a.type)}${td(a.enrollment)}${td(a.student_name, "")}${td(a.program, "")}${td(a.course_code)}${td(a.room)}${td(a.omr_serial)}${td(a.remarks, "")}</tr>`).join("") || '<tr><td colspan="9" class="c">Nil</td></tr>'}
+    <table><tr>${["S. No.", "Type", "Enrollment No.", "Student Name", "Programme", "Course Code", "Room No.", "UFM: Sheet Seized / New Sheet", "Remarks"].map(th).join("")}</tr>
+    ${S.abs.map((a, i) => `<tr>${td(i + 1)}${td(a.type)}${td(a.enrollment)}${td(a.student_name, "")}${td(a.program, "")}${td(a.course_code)}${td(a.room)}${td(a.type === "UFM" ? ufmTxt(a) : "")}${td(a.remarks, "")}</tr>`).join("") || '<tr><td colspan="9" class="c">Nil</td></tr>'}
     </table><p class="note">Absent: ${S.abs.filter((a) => a.type === "Absent").length} &nbsp; UFM: ${S.abs.filter((a) => a.type === "UFM").length}</p>${sig("Answer Sheet Coordinator", "Centre Superintendent")}`);
 }
 
@@ -224,7 +224,7 @@ export function sumAbsentees(A) {
   const rows = A.models.flatMap((m) => SHIFTS.flatMap((sh) => m.shifts[sh].abs.map((a) => ({ date: m.date, ...a }))));
   return `${sheet(A.s, `Absentee and UFM Record – ${esc(A.s.centreName)} – all days`)}<p class="note">Absent: ${rows.filter((r) => r.type === "Absent").length} &nbsp; UFM: ${rows.filter((r) => r.type === "UFM").length}</p>
   <table><tr>${["S. No.", "Date", "Shift", "Type", "Enrollment No.", "Student Name", "Programme", "Course Code", "Room", "OMR Serial (UFM)", "Remarks"].map(th).join("")}</tr>
-  ${rows.map((a, i) => `<tr>${td(i + 1)}${td(a.date)}${td(a.shift)}${td(a.type)}${td(a.enrollment)}${td(a.student_name, "")}${td(a.program, "")}${td(a.course_code)}${td(a.room)}${td(a.omr_serial)}${td(a.remarks, "")}</tr>`).join("")}</table>`;
+  ${rows.map((a, i) => `<tr>${td(i + 1)}${td(a.date)}${td(a.shift)}${td(a.type)}${td(a.enrollment)}${td(a.student_name, "")}${td(a.program, "")}${td(a.course_code)}${td(a.room)}${td(a.type === "UFM" ? ufmTxt(a) : "")}${td(a.remarks, "")}</tr>`).join("")}</table>`;
 }
 
 export function sumDuties(A) {

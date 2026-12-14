@@ -53,11 +53,13 @@ async function loadDay() {
     db.select("qp_entries", m), db.select("as_issues", m), db.select("absentees", m, "id"), db.select("receiving", m), db.select("as_issues"), db.select("absentees")]);
   A.day = day[0] || null; A.allIssue = allIssue; A.allAbs = allAbs;
   A.d = { date: A.date, day: A.day, masterRooms: A.rooms, courses, allocations, invigilations, qp, as, absentees, receiving, boxes: A.boxes, staff: A.staff };
+  // sheets issued on other days – without those that came back blank there (they may be issued again)
   const otherIssued = [];
   for (const r of allIssue.filter((x) => x.date !== A.date)) {
+    const blanks = parseList(r.blank).intervals.concat(...allAbs.filter((a) => a.date === r.date && a.shift === r.shift && a.room === r.room && a.type === "Absent").map((a) => parseList(a.omr_serial).intervals));
     const f = Number(r.series_from), t = seriesTo(f, Number(r.series_to));
-    if (f && t >= f) otherIssued.push({ date: r.date, shift: r.shift, room: r.room, from: f, to: t });
-    for (const k of ["separate", "replacement", "ufm"]) parseList(r[k]).intervals.forEach((iv) => otherIssued.push({ date: r.date, shift: r.shift, room: r.room, ...iv }));
+    const ivs = (f && t >= f ? [{ from: f, to: t }] : []).concat(...["separate", "replacement", "ufm"].map((k) => parseList(r[k]).intervals));
+    subtractIv(ivs, blanks).forEach((iv) => otherIssued.push({ date: r.date, shift: r.shift, room: r.room, ...iv }));
   }
   for (const a of allAbs.filter((x) => x.date !== A.date && x.type === "UFM")) parseList(a.new_serial).intervals.forEach((iv) => otherIssued.push({ date: a.date, shift: a.shift, room: a.room, ...iv }));
   A.d.otherIssued = otherIssued;
@@ -91,6 +93,7 @@ function render() {
     </select>
     ${A.day && A.day.locked ? '<span class="pill lock">LOCKED</span>' : ""}
     <select class="mnav" data-act="mnav">${NAV.filter((n) => n[2]()).map((n) => `<option value="${n[0]}" ${A.view === n[0] ? "selected" : ""}>${n[1]}</option>`).join("")}</select>
+    <span id="netstat"></span>
     <span class="sp"></span>
     <span class="who">${esc(A.user.full_name || A.user.username)} · ${ROLE_NAME[A.user.role]}</span>
     <button class="small" data-act="logout">Sign out</button>
@@ -101,6 +104,7 @@ function render() {
     <main>${views[A.view]()}</main>
   </div>`;
   window.scrollTo(0, y);
+  netStat();
 }
 const needDay = () => (A.date ? "" : `<div class="card">Choose an exam day at the top${isMgr() ? " (or “+ New exam day…”)" : ""}.</div>`);
 const lockBanner = () => (locked() ? `<div class="banner lock">This day is <b>locked</b> – nothing can be changed. ${isMgr() ? "Unlock it on Day Setup if a correction is needed." : ""}</div>` : "");
@@ -172,10 +176,8 @@ function vSetup() {
    ${mgr ? `<div class="card"><div class="row"><b>Day status:</b> ${A.day && A.day.locked ? `<span class="pill lock">Locked by ${esc(A.day.locked_by || "")}</span> <button data-act="lock" data-on="0" class="sec">Unlock day</button>` : '<span class="pill">Open</span> <button data-act="lock" data-on="1">Lock day (no more changes)</button>'}</div></div>` : ""}
    ${mgr && !locked() ? `<div class="card"><div class="drop"><b>Choose PDF files</b> (seating plan and/or invigilation duties, morning or evening – several at once is fine)<br><br>
      <input type="file" accept="application/pdf" multiple data-act="pdfpick"></div></div>${pdfCards}` : ""}
-   <div class="card"><b>Rooms used today</b> <span class="help">– Morning and Evening can have different rooms. They are ticked automatically from each shift's seating plan; tick or untick to change. Order = column order on all sheets.</span>
-     ${SHIFTS.map((sh) => `<div class="row" style="margin-top:8px"><b style="min-width:70px">${SHIFT_NAME[sh]}:</b>
-       ${A.rooms.map((r) => `<label><input type="checkbox" data-act="roomtoggle" data-sh="${sh}" data-room="${esc(r.name)}" ${A.model.shifts[sh].rooms.includes(r.name) ? "checked" : ""} ${dis(mgr)}> ${esc(r.name)}</label>`).join("")}
-       ${mgr && !locked() ? `<button class="small sec" data-act="roomsauto" data-sh="${sh}">Use rooms from the ${SHIFT_NAME[sh]} seating plan</button>` : ""}</div>`).join("")}</div>
+   <div class="card"><b>Rooms used today</b> <span class="help">– set automatically: every room of our list that is in this shift's seating plan or invigilation duty chart. Order = column order on all sheets.</span>
+     ${SHIFTS.map((sh) => `<div style="margin-top:6px"><b style="display:inline-block;min-width:80px">${SHIFT_NAME[sh]}:</b> ${A.model.shifts[sh].rooms.map((r) => `<span class="pill">${esc(r)}</span>`).join(" ") || '<span class="muted">none yet</span>'}</div>`).join("")}</div>
    ${SHIFTS.map(allocTable).join("")}`;
 }
 
@@ -297,7 +299,7 @@ function vAS() {
         <td class="n">${r.seriesCount || ""}</td><td class="help">${esc(r.seriesBoxes)}</td>
         <td>${L("separate")}<div class="help">${r.lists.separate.count ? r.lists.separate.count + " · " + esc(r.separateBoxes) : ""}</div></td>
         <td class="n"><b>${r.totalIssued || ""}</b></td>
-        <td>${L("blank")}<div class="help">${r.lists.blank.autoCount ? `+ from Absentees: ${esc(r.lists.blank.auto)} · ` : ""}${r.reused && r.reused.count ? `re-issued (UFM/replacement): ${r.reused.intervals.map((x) => (x.from === x.to ? x.from : x.from + "-" + x.to)).join(", ")} · ` : ""}${r.lists.blankAll.count ? "unused " + r.lists.blank.count : ""}</div></td><td>${L("damaged")}<div class="help">${r.lists.damaged.count || ""}</div></td>
+        <td>${L("blank")}<div class="help">${r.lists.blank.autoCount ? `+ from Absentees: ${esc(r.lists.blank.auto)} · ` : ""}${(r.blankNotes || []).length ? `returned ${r.lists.blankAll.count} (${esc(r.blankNotes.join("; "))}) · ` : ""}${r.lists.blankAll.count ? "really unused " + r.lists.blank.count : ""}</div></td><td>${L("damaged")}<div class="help">${r.lists.damaged.count || ""}</div></td>
         <td>${L("replacement")}<div class="help">${r.lists.replacement.count ? r.lists.replacement.count + " · " + esc(r.replacementBoxes) : ""}</div></td>
         <td>${L("ufm")}<div class="help">${r.ufmPairs.map((u) => `UFM ${esc(u.enrollment)}: seized ${esc(u.seized || "?")} → new ${esc(u.given || "none")}`).join("<br>")}${r.ufmPairs.length && r.lists.ufm.count ? "<br>" : ""}${r.lists.ufm.count ? "extra sheets total " + r.lists.ufm.count : ""}</div></td><td class="n">${r.net || ""}</td><td>${st(r.status)}</td></tr>`; }).join("")}
       </table></div>`;
@@ -356,7 +358,7 @@ function vAbs() {
         <button type="submit">Add</button></div>` : ""}</form></div>` : ""}
     <div class="tw"><table class="t"><tr><th>Shift</th><th>Type</th><th>Enrollment</th><th>Name</th><th>Course</th><th>Program</th><th>Room</th><th>OMR serial <span class="help">(blank returned / UFM seized)</span></th><th>New sheet given <span class="help">(UFM)</span></th><th>Remarks</th><th></th></tr>
     ${rows.map((a) => `<tr><td>${SHIFT_NAME[a.shift]}</td><td>${esc(a.type)}</td><td class="mono">${esc(a.enrollment)}</td><td>${esc(a.student_name)}</td><td>${esc(a.course_code)}</td>
-      <td>${esc(a.program)}</td><td>${esc(a.room)}</td><td>${esc(a.omr_serial)}</td><td>${esc(a.new_serial)}</td><td>${esc(a.remarks)}</td>
+      <td>${esc(a.program)}</td><td>${esc(a.room)}${A.model.shifts[a.shift].absUnmatched.some((x) => x.id === a.id) ? ' <span class="st bad" title="room / course / programme do not match any seating-plan row – not counted in receiving">no seating row</span>' : ""}</td><td>${esc(a.omr_serial)}</td><td>${esc(a.new_serial)}</td><td>${esc(a.remarks)}</td>
       <td><button class="small sec" data-act="delrow" data-t="absentees" data-id="${a.id}" ${dis(canAS())}>✕</button></td></tr>`).join("")}
     </table></div><p class="help">Absent: ${rows.filter((r) => r.type === "Absent").length} · UFM: ${rows.filter((r) => r.type === "UFM").length}</p>`;
 }
@@ -379,32 +381,33 @@ function vRecv() {
   const tbl = (sh) => {
     const S = A.model.shifts[sh];
     if (!S.recv.length) return `<h3>${SHIFT_NAME[sh]}</h3><p class="muted">No seating plan loaded for this shift.</p>`;
-    return `<h3>${SHIFT_NAME[sh]} – ${SHIFT_TIME[sh]}</h3><div class="tw"><table class="t"><tr><th>Room</th><th>Course</th><th>Program</th><th>Regular / Back</th><th>Total students</th><th>Absent</th><th>Present</th><th>UMC</th><th>Answer sheets received</th><th>Status</th></tr>
+    return `<h3>${SHIFT_NAME[sh]} – ${SHIFT_TIME[sh]}</h3><div class="tw"><table class="t"><tr><th>Room</th><th>Course</th><th>Program</th><th>Regular / Back</th><th>Total students</th><th>Absent</th><th>Present</th><th>UMC</th><th>Extra sheets to UFM <span class="help">(auto)</span></th><th>Answer sheets received <span class="help">(present + UFM extra)</span></th><th>Status</th></tr>
       ${S.recv.map((r) => { const k = esc(JSON.stringify({ date: A.date, shift: sh, room: r.room, course_code: r.course, program: r.program, exam_type: r.type }));
         return `<tr><td>${esc(r.room)}</td><td>${esc(r.course)}</td><td>${esc(r.program)}</td><td>${esc(r.type)}</td><td class="n">${r.total}</td><td class="n">${r.absent}</td><td class="n">${r.present}</td><td class="n">${r.umc}</td>
-        <td><input class="num" type="number" min="0" data-t="receiving" data-k="${k}" data-f="received" data-num value="${v(r.received)}" ${dis(ok)}></td><td>${st(r.status)}</td></tr>`; }).join("")}
+        <td class="n">${r.extra ? "+ " + r.extra : ""}</td><td><input class="num" type="number" min="0" placeholder="${r.expected}" data-t="receiving" data-k="${k}" data-f="received" data-num value="${v(r.received)}" ${dis(ok)}></td><td>${st(r.status)}</td></tr>`; }).join("")}
       <tr class="tot"><td colspan="4">Total</td><td class="n">${S.recv.reduce((a, r) => a + r.total, 0)}</td><td class="n">${S.recv.reduce((a, r) => a + r.absent, 0)}</td>
-      <td class="n">${S.recv.reduce((a, r) => a + r.present, 0)}</td><td class="n">${S.recv.reduce((a, r) => a + r.umc, 0)}</td><td class="n">${S.recv.reduce((a, r) => a + (r.received || 0), 0)}</td><td></td></tr></table></div>`;
+      <td class="n">${S.recv.reduce((a, r) => a + r.present, 0)}</td><td class="n">${S.recv.reduce((a, r) => a + r.umc, 0)}</td><td class="n">${S.recv.reduce((a, r) => a + (r.extra || 0), 0) ? "+ " + S.recv.reduce((a, r) => a + (r.extra || 0), 0) : ""}</td><td class="n">${S.recv.reduce((a, r) => a + (r.received || 0), 0)}</td><td></td></tr></table></div>`;
   };
   return `<h2>Answer Sheet Receiving – ${esc(A.date)}</h2><p class="sub">Rows come from the seating plan (room × course × program × Regular/Back). Absent and UMC are counted from Absentees & UFM.</p>${lockBanner()}${SHIFTS.map(tbl).join("")}`;
 }
 
 // ---------------------------------------------------------------- boxes
 function boxUsage() {
-  const iss = [], blank = [];
+  // every issue and every blank return, with the place (day, shift, room) where it happened
+  const issues = [], blanks = [];
+  const add = (L, rec, arr, kind) => L.forEach((iv) => arr.push({ ...iv, key: `${rec.date}|${rec.shift}|${rec.room}`, kind }));
   for (const r of A.allIssue) {
-    const f = Number(r.series_from), t = seriesTo(f, Number(r.series_to)); if (f && t >= f) iss.push({ from: f, to: t });
-    for (const k of ["separate", "replacement", "ufm"]) iss.push(...parseList(r[k]).intervals);
-    blank.push(...parseList(r.blank).intervals);
+    const f = Number(r.series_from), t = seriesTo(f, Number(r.series_to)); if (f && t >= f) add([{ from: f, to: t }], r, issues, "series");
+    for (const k of ["separate", "replacement", "ufm"]) add(parseList(r[k]).intervals, r, issues, k);
+    add(parseList(r.blank).intervals, r, blanks);
   }
-  const reissued = [];
-  for (const r of A.allIssue) for (const k of ["replacement", "ufm"]) reissued.push(...parseList(r[k]).intervals);
-  for (const a of A.allAbs || []) { if (a.type === "UFM") { iss.push(...parseList(a.new_serial).intervals); reissued.push(...parseList(a.new_serial).intervals); } else blank.push(...parseList(a.omr_serial).intervals); }
-  // a serial written both here and on the Absentees page counts once
-  const uni = (L) => { const o = []; L.slice().sort((x, y) => x.from - y.from).forEach((x) => { const l = o[o.length - 1]; if (l && x.from <= l.to + 1) l.to = Math.max(l.to, x.to); else o.push({ ...x }); }); return o; };
-  iss.splice(0, iss.length, ...uni(iss)); blank.splice(0, blank.length, ...subtractIv(uni(blank), uni(reissued)));   // a returned blank given again is not unused
+  for (const a of A.allAbs || []) { if (a.type === "UFM") add(parseList(a.new_serial).intervals, a, issues, "ufm"); else add(parseList(a.omr_serial).intervals, a, blanks); }
+  const uni = (L) => { const o = []; L.slice().sort((x, y) => x.from - y.from).forEach((x) => { const l = o[o.length - 1]; if (l && x.from <= l.to + 1) l.to = Math.max(l.to, x.to); else o.push({ from: x.from, to: x.to }); }); return o; };
+  // a blank sheet is back in stock unless it was issued again: in another room / shift / day, or to a UFM student / as replacement
+  const back = uni(blanks.flatMap((b) => subtractIv([b], issues.filter((x) => x.key !== b.key || x.kind === "ufm" || x.kind === "replacement"))));
+  const iss = uni(issues);   // a sheet issued twice counts once
   const ov = (b, list) => list.reduce((a, iv) => a + Math.max(0, Math.min(iv.to, b.serial_to) - Math.max(iv.from, b.serial_from) + 1), 0);
-  return A.boxes.map((b) => { const n = b.serial_from && b.serial_to ? b.serial_to - b.serial_from + 1 : 0; const i = ov(b, iss), bl = ov(b, blank);
+  return A.boxes.map((b) => { const n = b.serial_from && b.serial_to ? b.serial_to - b.serial_from + 1 : 0; const i = ov(b, iss), bl = ov(b, back);
     return { ...b, sheets: n, issued: i, blank: bl, net: i - bl, balance: n - i + bl }; });
 }
 function vBoxes() {
@@ -435,7 +438,8 @@ function vReports() {
   const b = (id, name, show = true) => (show ? `<button class="sec" data-act="report" data-r="${id}">${name}</button>` : "");
   return `<h2>Day Reports – ${esc(A.date)}</h2><p class="sub">Each report opens as a print preview in your formats. Press <b>Print</b> (or save as PDF). Morning and Evening are on separate pages.</p>
    <div class="card"><b>Question papers</b><div class="row" style="margin-top:8px">${b("qproom", "Room-wise Question Paper", canQP())}${b("ho", "Question Paper Handover to COE", canQP())}${b("qpp", "Question Paper Performa", canQP())}</div></div>
-   <div class="card"><b>Answer sheets</b><div class="row" style="margin-top:8px">${b("asreg", "Answer Sheet Issuing Register", canAS())}${b("omr", "OMR Sheet Record", canAS())}${b("rcvp", "Answer Sheet Receiving Performa", canAS())}${b("absl", "Absentee & UFM Record", canAS())}</div></div>
+   <div class="card"><b>Answer sheets</b><div class="row" style="margin-top:8px">${b("asreg", "Answer Sheet Issuing Register", canAS())}${b("omr", "OMR Sheet Record", canAS())}${b("rcvp", "Answer Sheet Receiving Performa", canAS())}${b("absl", "Absentee & UFM Record", canAS())}</div>
+     <div class="row" style="margin-top:8px">${b("cwise", "Course-wise Answer Sheets Received", canAS())}${canAS() ? `<button class="sec" data-act="dayrep" data-r="s_fwd">Forwarding Memo (course & program-wise)</button><button class="sec" data-act="dayrep" data-r="s_cons">Daily Consumption of Answer-Books</button><button class="sec" data-act="dayrep" data-r="s_issue">OMR Issue Register (with cross-day check)</button>` : ""}</div></div>
    <div class="card"><b>Invigilators</b><div class="row" style="margin-top:8px">${b("invr", "Invigilator Record")}</div></div>
    ${isMgr() ? `<div class="card"><b>Excel day workbook</b> <span class="help">– the same workbook as before, filled with today's data. Keep it as the offline back-up; if the internet fails, continue in it and import it later.</span>
      <div class="row" style="margin-top:8px"><button data-act="xlsout">Download Excel day workbook</button>
@@ -463,9 +467,13 @@ async function loadAll() {
     receiving: receiving.filter((x) => x.date === date), boxes: A.boxes, staff: A.staff,
     otherIssued: [] }));
   // cross-day overlaps
-  const all = models.flatMap((m) => m.issuedAll);
-  for (const m of models) for (const sh of SHIFTS) for (const r of m.shifts[sh].as)
-    r.crossDay = [...new Set(all.filter((x) => x.date !== m.date && r.issued.some((iv) => Math.min(iv.to, x.to) >= Math.max(iv.from, x.from))).map((x) => `${x.date} ${SHIFT_NAME[x.shift]} ${x.room}`))];
+  // (a sheet returned blank and issued again on another day is not a repeat)
+  const blankOf = {}; for (const m of models) for (const sh of SHIFTS) for (const r of m.shifts[sh].as) blankOf[`${m.date}|${sh}|${r.room}`] = (r.lists.blankAll || r.lists.blank).intervals;
+  const all = models.flatMap((m) => m.issuedAll).flatMap((x) => subtractIv([x], blankOf[`${x.date}|${x.shift}|${x.room}`] || []).map((iv) => ({ ...x, ...iv })));
+  for (const m of models) for (const sh of SHIFTS) for (const r of m.shifts[sh].as) {
+    const mine = subtractIv(r.issued, blankOf[`${m.date}|${sh}|${r.room}`] || []);
+    r.crossDay = [...new Set(all.filter((x) => x.date !== m.date && mine.some((iv) => Math.min(iv.to, x.to) >= Math.max(iv.from, x.from))).map((x) => `${x.date} ${SHIFT_NAME[x.shift]} ${x.room}`))];
+  }
   return { s: A.settings, models, boxes: boxUsage(), staff: A.staff };
 }
 function vSummary() {
@@ -534,21 +542,26 @@ async function doTrack(q) {
     const ufm = abs.filter((u) => parseList(u.omr_serial).intervals.concat(parseList(u.new_serial).intervals).some((iv) => n >= iv.from && n <= iv.to));
     const iss = hits.filter((h) => order[h.kind] === 0), back = hits.filter((h) => order[h.kind] === 1);
     const where = (h) => `${h.date} ${SHIFT_NAME[h.shift]}, room ${h.room}`;
+    // the story of the sheet, place by place in time order: issued → used / returned blank / damaged / seized
+    const places = []; for (const h of hits) { const w = where(h); let pl = places.find((x) => x.w === w); if (!pl) places.push(pl = { w, date: h.date, shift: h.shift, hits: [] }); pl.hits.push(h); }
+    places.sort((p1, p2) => dk(p1.date).localeCompare(dk(p2.date)) || SR[p1.shift] - SR[p2.shift]);
     let verdict;
     if (!hits.length) verdict = box != null ? `Not issued yet – still in Box ${box}.` : "Not found anywhere – not issued and not in the box register.";
-    else if (iss.length > 1 && new Set((back.some((h) => h.kind === "blank") ? iss.filter((h) => h.kind !== "ufm" && h.kind !== "replacement") : iss).map(where)).size > 1) verdict = `⚠ Entered as issued more than once: ${[...new Set(iss.map(where))].join(" and ")} – please check the registers.`;
-    else if (!iss.length) verdict = `Shown as ${back.map((h) => KIND[h.kind].toLowerCase()).join(" / ")} on ${where(back[0])}, but not entered as issued.`;
     else {
-      const prim = iss.find((h) => h.kind === "series" || h.kind === "separate") || iss[0];
-      const wasBlank = back.some((h) => h.kind === "blank");
-      const reiss = wasBlank ? iss.find((h) => h !== prim && (h.kind === "ufm" || h.kind === "replacement")) : null;
-      const b = reiss ? null : back.find((h) => where(h) === where(prim));
-      verdict = `Used on ${where(prim)}` + (prim.kind === "replacement" ? " (as replacement sheet)" : prim.kind === "ufm" ? (/given to/.test(prim.entry) ? " (UFM: " + prim.entry.replace(/^Absentees & UFM: /, "") + ")" : " (for UFM / other use)") : "") +
-        (reiss ? ` – returned blank, then given again${where(reiss) !== where(prim) ? " in " + where(reiss) : ""} ${reiss.kind === "ufm" ? "to a UFM student" : "as a replacement sheet"}${/given to/.test(reiss.entry) ? " (" + reiss.entry.replace(/^Absentees & UFM: /, "") + ")" : ""} – used.` : "") +
-        (reiss ? "" : b ? (b.kind === "blank" ? " – returned unused (blank)." : b.kind === "seized" ? " – seized in a UFM case (" + b.entry.replace(/^Absentees & UFM: /, "") + ")." : " – damaged / cancelled.") : " – used by a student.");
-      if (reiss) verdict = verdict.replace(/ \(UFM: [^)]*\)/, "");
-      const later = hits.filter((h) => dk(h.date) > dk(prim.date) || (h.date === prim.date && SR[h.shift] > SR[prim.shift]));
-      if (later.length && !b) verdict += " ⚠ Also appears later: " + later.map(where).join(", ");
+      const parts = []; let warnUsedTwice = false, prevFree = true;
+      places.forEach((pl, i) => {
+        const has = (k) => pl.hits.find((h) => h.kind === k);
+        const issued = pl.hits.filter((h) => order[h.kind] === 0);
+        const how = issued.some((h) => h.kind === "series" || h.kind === "separate") ? "issued" : has("ufm") ? (/given to/.test(has("ufm").entry) ? "given to a UFM student (" + has("ufm").entry.replace(/^Absentees & UFM: given to /, "") + ")" : "issued for UFM / other use") : has("replacement") ? "issued as replacement sheet" : "";
+        const end = has("seized") ? "seized in a UFM case (" + has("seized").entry.replace(/^Absentees & UFM: /, "") + ")" : has("damaged") ? "damaged / cancelled" : has("blank") ? "returned unused (blank)" : issued.length ? "used by a student" : "";
+        if (issued.length && !prevFree) warnUsedTwice = true;
+        parts.push(`${pl.w}: ${[how, end].filter(Boolean).join(", ")}`);
+        prevFree = !!has("blank");
+        // a sheet given again to a UFM student in the same room after being returned blank
+        if (has("blank") && has("ufm") && (has("series") || has("separate"))) { parts[parts.length - 1] = `${pl.w}: issued, returned blank, then given again to a UFM student${/given to/.test(has("ufm").entry) ? " (" + has("ufm").entry.replace(/^Absentees & UFM: given to /, "") + ")" : ""} – used`; prevFree = false; }
+      });
+      if (!places.some((pl) => pl.hits.some((h) => order[h.kind] === 0))) verdict = `Shown as ${hits.map((h) => KIND[h.kind].toLowerCase()).join(" / ")} on ${places[0].w}, but not entered as issued.`;
+      else verdict = parts.join("  →  ") + (warnUsedTwice ? "   ⚠ Issued again although it was not returned blank – please check the registers." : prevFree ? "  (now unused – can be issued again)" : "");
     }
     return { n, hits, box, boxDate: bx && bx.received_on ? bx.received_on : "", ufm, verdict };
   });
@@ -834,14 +847,26 @@ const acts = {
   async report(el) {
     const c = ctxDay(); const r = el.dataset.r;
     const map = { qproom: [R.qpRoomwise, true], ho: [R.handover, true], qpp: [R.qpPerforma, false], asreg: [R.asRegister, true], omr: [R.omrRecord, true],
-      rcvp: [R.receivingPerforma, true], absl: [R.absenteeList, false], invr: [R.invigilatorRecord, true] };
+      rcvp: [R.receivingPerforma, true], absl: [R.absenteeList, false], cwise: [R.courseWise, false], invr: [R.invigilatorRecord, true] };
     openReport(map[r][0](c), map[r][1]);
+  },
+  async dayrep(el) {
+    // the summary report, for the chosen day only (cross-day checks still look at all days)
+    toast("Preparing…"); const all = await loadAll(); const r = el.dataset.r;
+    const map = { s_cons: R.sumConsumption, s_issue: R.sumIssueRegister, s_fwd: R.sumForwarding };
+    openReport(map[r]({ ...all, models: all.models.filter((m) => m.date === A.date), label: A.date }), true);
   },
   async sumrep(el) {
     toast("Collecting all days…"); const all = await loadAll(); const r = el.dataset.r;
     const map = { s_ho: [R.sumHandover, false], s_qpreg: [R.sumQPRegister, true], s_qpp: [R.sumQPPerforma, false], s_cons: [R.sumConsumption, true],
       s_issue: [R.sumIssueRegister, true], s_box: [R.sumBoxes, false], s_fwd: [R.sumForwarding, true], s_abs: [R.sumAbsentees, true], s_duty: [R.sumDuties, true] };
     openReport(map[r][0](all), map[r][1]);
+  },
+  async syncnow() {
+    const r = await db.sync();
+    if (r.failed && r.failed.length) toast(`${r.failed.length} change(s) could not be uploaded: ${[...new Set(r.failed.map((f) => f.error))].join("; ")}`, true);
+    if (db.status().offline) toast("Still no connection to the server – your changes stay saved on this computer.", true);
+    else { await loadRefs(); await refresh(); }
   },
   async doprint() { window.print(); },
   async closerep(el) { el.closest(".modal").remove(); },
@@ -870,6 +895,8 @@ const forms = {
     const cur = A.absForm || {};
     if (!cur.looked || String(fd.enrollment).trim().toUpperCase() !== cur.enrollment) return absLookup(f);   // Enter after typing = look up
     const st0 = cur.student;
+    const enr0 = String(fd.enrollment).trim().toUpperCase();
+    if (A.d.absentees.some((a) => a.shift === fd.shift && String(a.enrollment).toUpperCase() === enr0)) throw new Error(`${enr0} is already entered for the ${SHIFT_NAME[fd.shift]} shift.`);
     await db.insert("absentees", [{ date: A.date, shift: fd.shift, type: fd.type, enrollment: String(fd.enrollment).trim().toUpperCase(), course_code: fd.course,
       room: fd.room, program: fd.program || "", student_name: String(fd.student_name || (st0 ? st0.name : "")).trim(), omr_serial: fd.omr_serial, new_serial: fd.type === "UFM" ? String(fd.new_serial || "").trim() || null : null, remarks: fd.remarks }]);
     A.absForm = { shift: fd.shift, type: fd.type }; toast("Added."); await refresh();
@@ -883,7 +910,7 @@ const forms = {
   async room(f) { const fd = Object.fromEntries(new FormData(f)); await db.upsert("rooms", [{ name: roomKey(fd.name), floor: fd.floor, capacity: Number(fd.capacity) || null, sort: A.rooms.length + 1 }]); A.rooms = await db.select("rooms", {}, ["sort", "name"]); render(); },
   async staff(f) { const fd = Object.fromEntries(new FormData(f)); await db.upsert("staff", [{ ...fd, source: "manual" }]); A.staff = await db.select("staff", {}, "name"); render(); },
   async user(f) { const fd = Object.fromEntries(new FormData(f)); await db.users("create", fd); toast("User created."); A.users = (await db.users("list")).users; render(); },
-  async wipe(f) { const c = new FormData(f).get("c"); if (!confirm("Really delete ALL exam data? This cannot be undone.")) return; toast(await db.rpc("wipe_exam_data", { confirm_text: c })); await loadRefs(); A.date = null; render(); },
+  async wipe(f) { const c = new FormData(f).get("c"); if (!confirm("Really delete ALL exam data? This cannot be undone.")) return; toast(await db.rpc("wipe_exam_data", { confirm_text: c })); if (db.clearLocal) db.clearLocal(); await loadRefs(); A.date = null; render(); },
   async student(f) { await doStudent(String(new FormData(f).get("q") || "").trim().toUpperCase()); },
   async track(f) { await doTrack(String(new FormData(f).get("q") || "").trim()); },
   async mypw(f) { const fd = new FormData(f); if (fd.get("p1") !== fd.get("p2")) throw new Error("The two passwords are different."); await db.changePassword(fd.get("p1")); toast("Password changed."); f.reset(); },
@@ -901,13 +928,36 @@ document.addEventListener("input", (ev) => { const el = ev.target; if (el.datase
 document.addEventListener("submit", (ev) => { const f = ev.target; const fn = forms[f.dataset.form]; if (fn) { ev.preventDefault(); guard(() => fn(f)); } });
 
 // ---------------------------------------------------------------- start
+// ---------------------------------------------------------------- offline status (top bar)
+function netStat() {
+  const el = document.getElementById("netstat"); if (!el || !db.status) return;
+  const st = db.status();
+  el.innerHTML = st.syncing ? '<span class="pill" style="background:#FFF2CC;color:#7A5B00">Uploading changes…</span>'
+    : st.offline ? `<span class="pill" style="background:#FDE2E1;color:#9B1C1C" title="No internet: you can keep working. Changes are saved on this computer and uploaded automatically when the internet is back.">OFFLINE${st.pending ? ` – ${st.pending} change${st.pending > 1 ? "s" : ""} waiting` : ""}</span>
+       <button class="small" data-act="syncnow">Try to upload now</button>`
+    : st.pending ? `<span class="pill">${st.pending} change(s) waiting</span>` : "";
+}
+const todayKey = () => { const d = new Date(); return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`; };
+function prefetchSoon() {
+  if (!db.prefetch) return;
+  // the next two exam days (and the chosen one), so the software also works tomorrow without internet
+  const next = sortDates(A.days.map((d) => d.date)).filter((d) => toDateKey(d) >= todayKey()).slice(0, 2);
+  setTimeout(() => db.prefetch([A.date, ...next]), 1500);
+}
+if (db.onStatus) db.onStatus((st) => {
+  netStat();
+  if (db.needLogin && !A._askedLogin) { A._askedLogin = true; toast("Internet is back, but the saved changes can only be uploaded after you sign in again (Sign out → sign in).", true); }
+  if (!st.syncing && !st.offline && A._wasOffline && A.user) { A._wasOffline = false; A._askedLogin = false; guard(async () => { await loadRefs(); await refresh(); toast(st.pending ? `Back online – ${st.pending} change(s) still waiting.` : "Back online – the changes made without internet are uploaded."); }); }
+  if (st.offline) A._wasOffline = true;
+  if (db.lastFailed && db.lastFailed.length) { const f = db.lastFailed; db.lastFailed = []; toast(`${f.length} offline change(s) could not be uploaded: ${[...new Set(f.map((x) => x.error))].join("; ")}`, true); }
+});
 async function start() {
   await loadRefs();
   const saved = localStorage.getItem("aupb2-date");
   const dayList = A.days.map((d) => d.date);
   A.date = saved && dayList.includes(saved) ? saved : sortDates(dayList).slice(-1)[0] || null;
   A.view = (location.hash || "#dashboard").slice(1);
-  await loadDay(); render();
+  await loadDay(); render(); netStat(); prefetchSoon();
 }
 (async () => {
   try {
@@ -916,3 +966,6 @@ async function start() {
   } catch (e) { console.error(e); A.user = null; render(); toast(niceError(e), true); }
 })();
 window.addEventListener("hashchange", () => { const v = location.hash.slice(1); if (v && v !== A.view && A.user) { A.view = v; render(); } });
+
+// keep the website itself on this computer, so it also opens without internet
+if ("serviceWorker" in navigator && window.isSecureContext && location.protocol !== "file:") navigator.serviceWorker.register("sw.js").catch((e) => console.warn("offline copy of the website not available:", e && e.message));

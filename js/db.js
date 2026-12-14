@@ -1,3 +1,4 @@
+import { offlineDB } from "./offline.js";
 // AUPB2 – data layer. Same API for Supabase (real use) and an in-browser demo store (testing / training).
 export const USER_DOMAIN = "aupb2.example.com";
 export const TABLES = ["app_settings", "profiles", "rooms", "staff", "courses", "students", "days", "allocations", "invigilations",
@@ -31,7 +32,8 @@ function supabaseDB(cfg) {
       return this.loadProfile(username);
     },
     async loadProfile(usernameHint) {
-      const { data: { user } } = await sb.auth.getUser();
+      const { data: { user }, error: uerr } = await sb.auth.getUser();
+      if (uerr && /fetch|network|timed? ?out/i.test(uerr.message || "")) throw new Error(nice(uerr));   // no internet (not: not signed in)
       if (!user) return null;
       let p = (await sb.from("profiles").select("*").eq("id", user.id).maybeSingle()).data;
       if (!p) {   // very first sign-in of the centre: becomes admin if no admin exists yet
@@ -189,8 +191,20 @@ function demoDB() {
   };
 }
 
+// test helper: the demo store behaving like a server that can be switched off (window.__net = false)
+function mockNet(inner) {
+  const down = () => window.__net === false || navigator.onLine === false;
+  const wrap = (f) => async (...a) => { if (down()) throw new TypeError("Failed to fetch"); return f(...a); };
+  const o = { ...inner };
+  for (const k of ["signIn", "restore", "select", "upsert", "insert", "update", "remove", "rpc", "users", "changePassword"]) o[k] = wrap(inner[k].bind(inner));
+  o.mode = "supabase";
+  return o;
+}
+
 export function createDB(cfg) {
-  const demo = new URLSearchParams(location.search).has("demo") || !cfg || !cfg.supabaseUrl;
-  return demo ? demoDB() : supabaseDB(cfg);
+  const q = new URLSearchParams(location.search);
+  if (q.has("mocknet")) return offlineDB(mockNet(demoDB()));
+  const demo = q.has("demo") || !cfg || !cfg.supabaseUrl;
+  return demo ? demoDB() : offlineDB(supabaseDB(cfg));
 }
 export { nice as niceError };

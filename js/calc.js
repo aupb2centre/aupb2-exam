@@ -56,17 +56,17 @@ export function absExamType(a, allocs) {
   return types.length === 1 ? types[0] : "Regular";
 }
 
-export function roomsUsedFor(day, masterRooms, allocations, sh) {
+// rooms of one shift: automatically every room that has students in that shift's seating plan or invigilators in its duty chart
+// (both PDFs are already filtered to our rooms). Order = room list order. No manual ticking, so no mistakes.
+export function roomsUsedFor(day, masterRooms, allocations, sh, invigilations = []) {
   const order = masterRooms.slice().sort((a, b) => (a.sort || 0) - (b.sort || 0)).map((r) => r.name);
-  const sortRooms = (set) => order.filter((r) => set.has(r)).concat([...set].filter((r) => !order.includes(r)).sort());
-  const R = day && day.rooms;
-  if (R && !Array.isArray(R) && Array.isArray(R[sh]) && R[sh].length) return sortRooms(new Set(R[sh]));
-  if (Array.isArray(R) && R.length) return sortRooms(new Set(R));
-  return sortRooms(new Set(allocations.filter((a) => a.shift === sh).map((a) => a.room)));
+  const set = new Set(allocations.filter((a) => a.shift === sh && (Number(a.students) || 0) > 0).map((a) => a.room)
+    .concat(invigilations.filter((i) => i.shift === sh).map((i) => i.room)).filter(Boolean));
+  return order.filter((r) => set.has(r)).concat([...set].filter((r) => !order.includes(r)).sort());
 }
 
 export function buildDay(d) {
-  const roomsBy = Object.fromEntries(SHIFTS.map((sh) => [sh, roomsUsedFor(d.day, d.masterRooms, d.allocations, sh)]));
+  const roomsBy = Object.fromEntries(SHIFTS.map((sh) => [sh, roomsUsedFor(d.day, d.masterRooms, d.allocations, sh, d.invigilations || [])]));
   const order = d.masterRooms.slice().sort((a, b) => (a.sort || 0) - (b.sort || 0)).map((r) => r.name);
   const all = new Set([...roomsBy.M, ...roomsBy.E]);
   const roomsUsed = order.filter((r) => all.has(r)).concat([...all].filter((r) => !order.includes(r)));   // both shifts together
@@ -118,6 +118,9 @@ export function buildDay(d) {
       // and it is not an extra sheet either (it was already issued to this room)
       const reU = intersectIv(r.lists.blank.intervals, r.lists.ufm.intervals), reR = intersectIv(subtractIv(r.lists.blank.intervals, reU), r.lists.replacement.intervals);
       r.reused = { intervals: unionIv(reU.concat(reR)), count: cnt(reU) + cnt(reR) }; r.reusedRepl = cnt(reR);
+      r.reuseList = [];   // where each re-issued blank sheet went: {iv, to, sh, kind}
+      if (reU.length) r.reuseList.push({ iv: reU, to: room, sh, kind: "ufm" });
+      if (reR.length) r.reuseList.push({ iv: reR, to: room, sh, kind: "replacement" });
       r.lists.blankAll = r.lists.blank;
       r.lists.blank = withIv(r.lists.blank, subtractIv(r.lists.blank.intervals, r.reused.intervals));
       r.lists.ufm = withIv(r.lists.ufm, subtractIv(r.lists.ufm.intervals, reU));
@@ -154,14 +157,21 @@ export function buildDay(d) {
         const e = d.receiving.find((x) => x.shift === sh && x.room === g.room && x.course_code === g.course && (x.program || "") === g.program && (x.exam_type || "") === g.type)
           || (onlyType ? d.receiving.find((x) => x.shift === sh && x.room === g.room && x.course_code === g.course && (x.program || "") === g.program && !x.exam_type) : null) || {};
         const received = num(e.received), present = g.total - absent;
+        // extra sheets given to this row's UFM students (new sheet against the seized one)
+        const extra = sum(absT.filter((x) => x.type === "UFM" && same(x)).map((x) => parseList(x.new_serial).count));
         // blank sheets returned: the absentees of this row; serials not tied to an absentee go on the room's first row
         const own = parseList(absList.map((x) => x.omr_serial).filter(Boolean).join(", "));
         const firstOfRoom = !all.slice(0, i).some((y) => y.room === g.room);
         const tied = parseList(absT.filter((x) => x.type === "Absent" && x.room === g.room).map((x) => x.omr_serial).filter(Boolean).join(", ")).intervals;
-        return { ...g, absent, umc, present, received, returned: own, returnedOther: { intervals: [], count: 0 }, firstOfRoom, tied,
-          status: received === null ? "Enter received" : received !== present ? "Received ≠ present" : "OK" };
+        return { ...g, absent, umc, present, received, extra, returned: own, firstOfRoom, tied,
+          expected: present + extra,
+          status: received === null ? "Enter received" : received !== present + extra ? (extra ? `Received ≠ present + UFM extra (${present} + ${extra})` : "Received ≠ present") : "OK" };
       });
-    res.shifts[sh] = { rooms, codes, qp, as, inv, abs, recv, roomStudents, capacity,
+    // absentees that fit no seating row (room × course × programme) would be lost from the receiving counts
+    const absUnmatched = absT.filter((x) => !recv.some((g) => x.room === g.room && x.course_code === g.course && (x.program || "") === g.program && x.examType === g.type));
+    // the same student entered twice
+    const seen = {}; const absDup = absT.filter((x) => (seen[x.enrollment] = (seen[x.enrollment] || 0) + 1) > 1);
+    res.shifts[sh] = { rooms, codes, qp, as, inv, abs, recv, roomStudents, capacity, absUnmatched, absDup, expected: d.courses.length ? d.courses.some((c) => c.shift === sh) : null,
       totals: { atCentre: sum(qp.map((q) => q.atCentre)), received: sum(qp.map((q) => q.received)), issued: sum(qp.map((q) => q.issued)),
         unused: sum(qp.map((q) => q.unused)), back: sum(qp.map((q) => q.back)), sent: sum(qp.map((q) => q.sent)),
         file: sum(qp.map((q) => q.file)), submitted: sum(qp.map((q) => q.submitted)) } };
@@ -176,6 +186,7 @@ export function buildDay(d) {
     x.lists.blank = withIv(x.lists.blank, subtractIv(x.lists.blank.intervals, ov));
     x.reused = { intervals: unionIv(x.reused.intervals.concat(ov)), count: x.reused.count + cnt(ov) };
     x.reusedTo.push(`${fmt(ov)} → ${SHIFT_NAME[sh]} ${r.room}`);
+    x.reuseList.push({ iv: ov, to: r.room, sh, kind: k });
     r.lists[k] = withIv(r.lists[k], subtractIv(r.lists[k].intervals, ov)); if (k === "replacement") r.reusedRepl += cnt(ov);
     r.reusedFrom.push(`${fmt(ov)} ← blank from ${SHIFT_NAME[sh2]} ${x.room}`);
   }
@@ -189,22 +200,33 @@ export function buildDay(d) {
     r.seizedOutside = r.ufmPairs.some((u) => u.seized && sum(parseList(u.seized).intervals.map((iv) => sum(r.issued.filter((x) => x.kind !== "ufm").map((x) => overlapLen(iv, x))))) < parseList(u.seized).count);
     r.issued.forEach((iv) => issuedAll.push({ date: d.date, shift: sh, room: r.room, ...iv }));
   }
-  // receiving: blank sheets of a room not tied to an absentee go on the room's first row
-  for (const sh of SHIFTS) for (const g of res.shifts[sh].recv) {
-    const ar = g.firstOfRoom && res.shifts[sh].as.find((x) => x.room === g.room);
-    if (ar) { const iv = subtractIv(ar.lists.blank.intervals, g.tied); g.returnedOther = { intervals: iv, count: cnt(iv) }; }
-    // a returned blank given again is not "returned" any more
-    if (ar || g.returned.count) { const base = res.shifts[sh].as.find((x) => x.room === g.room); if (base && base.reused.count) g.returned = withIv(g.returned, subtractIv(g.returned.intervals, base.reused.intervals)); }
+  // where returned blank sheets were given again: "1005 → UFM in LT-409"
+  const notes = (L, list, sh0) => (list || []).flatMap((u) => { const ov = intersectIv(L.intervals, u.iv); return ov.length ? [`${fmt(ov)} issued to ${u.kind === "ufm" ? "UFM" : "replacement"} in ${u.to}${u.sh !== sh0 ? " (" + SHIFT_NAME[u.sh] + ")" : ""}`] : []; });
+  for (const { sh, r } of allAS) r.blankNotes = notes(r.lists.blankAll, r.reuseList, sh);
+  // receiving: each row shows its own absentees' sheets; sheets of a room not tied to an absentee are listed separately
+  for (const sh of SHIFTS) {
+    const S = res.shifts[sh]; S.recvUnlinked = [];
+    for (const g of S.recv) { const ar = S.as.find((x) => x.room === g.room); g.reissue = ar ? notes(g.returned, ar.reuseList, sh) : []; }
+    for (const ar of S.as) {
+      const tied = (S.recv.find((g) => g.room === ar.room) || {}).tied || [];
+      const iv = subtractIv(ar.lists.blankAll.intervals, tied);
+      if (iv.length) { const L = { intervals: iv, count: cnt(iv) }; S.recvUnlinked.push({ room: ar.room, L, reissue: notes(L, ar.reuseList, sh) }); }
+    }
   }
 
   // ---------- overlaps (same day and other days)
   const others = (d.otherIssued || []).filter((x) => x.date !== d.date);
+  // a sheet returned blank in one room may be issued again elsewhere – that is not an overlap
+  const blankOf = {}; for (const sh of SHIFTS) for (const r of res.shifts[sh].as) blankOf[sh + "|" + r.room] = (r.lists.blankAll || r.lists.blank).intervals;
+  const ovFree = (iv, sh, room, x) => { const a = subtractIv([iv], blankOf[sh + "|" + room] || []), b = subtractIv([x], x.date === d.date ? blankOf[x.shift + "|" + x.room] || [] : []);
+    return a.some((p) => b.some((q) => overlapLen(p, q) > 0)); };
   for (const sh of SHIFTS) for (const r of res.shifts[sh].as) {
     const clashes = [];
     for (const iv of r.issued) {
-      for (const x of issuedAll) if (!(x.shift === sh && x.room === r.room && x.from === iv.from && x.to === iv.to && x.kind === iv.kind) && overlapLen(iv, x) > 0)
+      for (const x of issuedAll) if (!(x.shift === sh && x.room === r.room && x.from === iv.from && x.to === iv.to && x.kind === iv.kind) && overlapLen(iv, x) > 0
+        && (x.shift === sh && x.room === r.room || ovFree(iv, sh, r.room, x)))
         clashes.push(`${x.date === d.date ? "" : x.date + " "}${x.shift === "M" ? "Morning" : "Evening"} ${x.room}`);
-      for (const x of others) if (overlapLen(iv, x) > 0) clashes.push(`${x.date} ${x.shift === "M" ? "Morning" : "Evening"} ${x.room}`);
+      for (const x of others) if (overlapLen(iv, x) > 0 && ovFree(iv, sh, r.room, { ...x, date: x.date })) clashes.push(`${x.date} ${x.shift === "M" ? "Morning" : "Evening"} ${x.room}`);
     }
     r.clashes = [...new Set(clashes)];
     const L = r.lists; const any = r.from || r.to || Object.values(r.raw).some((v) => v) || L.blank.count || L.ufm.count;
@@ -229,7 +251,14 @@ export function pending(day, model) {
   if (!model) return out;
   for (const sh of SHIFTS) {
     const S = model.shifts[sh]; const n = SHIFT_NAME[sh];
-    if (!S.codes.length) { out.push({ who: "mgr", sh, text: `${n}: no seating plan loaded` }); continue; }
+    if (!S.codes.length) {
+      // with a datesheet we know whether this shift has exams; without one, say it only as a question
+      if (S.expected === true) out.push({ who: "mgr", sh, text: `${n}: no seating plan loaded` });
+      else if (S.expected === null) out.push({ who: "mgr", sh, text: `${n}: no seating plan loaded (ignore if there is no ${n.toLowerCase()} exam)` });
+      continue;
+    }
+    if (S.absUnmatched.length) out.push({ who: "as", sh, text: `${n}: ${S.absUnmatched.length} absentee/UFM entr${S.absUnmatched.length > 1 ? "ies do" : "y does"} not match the seating plan (room / course / programme) – not counted in receiving: ${S.absUnmatched.map((x) => x.enrollment).join(", ")}` });
+    if (S.absDup.length) out.push({ who: "as", sh, text: `${n}: entered twice on Absentees & UFM: ${S.absDup.map((x) => x.enrollment).join(", ")}` });
     const qpMissing = S.qp.filter((q) => q.received === null).length;
     if (qpMissing) out.push({ who: "qp", sh, text: `${n}: QP received not entered for ${qpMissing} course(s)` });
     const pid = S.qp.filter((q) => !q.paperId).length;

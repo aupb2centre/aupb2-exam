@@ -104,11 +104,15 @@ export function receivingPerforma(c) {
     const rows = S.recv.map((r) => {
       const first = r.room !== prev; prev = r.room;
       const a = S.as.find((x) => x.room === r.room);
-      const ret = first ? (a && a.lists.blank.count ? `${a.lists.blank.count}: ${listTxt(a.lists.blank)}` : "Nil") : "";
-      return `<tr>${td(first ? r.room : "")}${td(r.course)}${td(r.program, "")}${td(r.total)}${td(r.absent)}${td(r.present)}${td(r.umc)}${td(ret, "")}${td(r.received)}<td></td><td></td></tr>`; }).join("");
+      // the blank sheets of this row's absentees; sheets not tied to an absentee on the room's first row
+      const parts = [r.returned.count ? listTxt(r.returned) : "", r.returnedOther.count ? listTxt(r.returnedOther) : ""].filter(Boolean);
+      const n = r.returned.count + r.returnedOther.count;
+      let ret = n ? `${n}: ${parts.join(", ")}` : first && !(a && a.lists.blank.count) ? "Nil" : "";
+      if (first && a && a.reused && a.reused.count) ret += `${ret ? "; " : ""}re-issued: ${listTxt(a.reused)}`;
+      return `<tr>${td(first ? r.room : "")}${td(r.course)}${td(r.program, "")}${td(r.type)}${td(r.total)}${td(r.absent)}${td(r.present)}${td(r.umc)}${td(ret, "")}${td(r.received)}<td></td><td></td></tr>`; }).join("");
     return `<h1>Amity University, Mohali ${esc(c.s.session)}</h1><div class="meta">Date: ${c.date}, Shift: ${SHIFT_TIME[sh]} &nbsp; (Answer sheet Receiving Performa) &nbsp; Centre: ${esc(c.s.centreName)}</div>
-    <table class="tall"><tr>${["Room no.", "Course Code", "Program", "TOTAL STUDENTS", "Absent students", "Present students", "UMC", "Count of OMR sheet returned with Serial no of sheet", "Total No. of Answer sheet Received", "Copy of seating plan with OMR sheet no and absent marked", "Signatures of Invigilators"].map(th).join("")}</tr>
-    ${rows}<tr class="tot"><td colspan="3">Total</td>${td(sum(S.recv.map((r) => r.total)))}${td(sum(S.recv.map((r) => r.absent)))}${td(sum(S.recv.map((r) => r.present)))}${td(sum(S.recv.map((r) => r.umc)))}<td></td>${td(sum(S.recv.map((r) => r.received)))}<td colspan="2"></td></tr></table>
+    <table class="tall"><tr>${["Room no.", "Course Code", "Program", "Regular / Back", "TOTAL STUDENTS", "Absent students", "Present students", "UMC", "Count of OMR sheet returned with Serial no of sheet", "Total No. of Answer sheet Received", "Copy of seating plan with OMR sheet no and absent marked", "Signatures of Invigilators"].map(th).join("")}</tr>
+    ${rows}<tr class="tot"><td colspan="4">Total</td>${td(sum(S.recv.map((r) => r.total)))}${td(sum(S.recv.map((r) => r.absent)))}${td(sum(S.recv.map((r) => r.present)))}${td(sum(S.recv.map((r) => r.umc)))}<td></td>${td(sum(S.recv.map((r) => r.received)))}<td colspan="2"></td></tr></table>
     ${sig("Centre Superintendent", "Coordinator")}`;
   });
 }
@@ -209,14 +213,14 @@ export function sumForwarding(A) {
   const rows = [];
   for (const m of A.models) for (const sh of SHIFTS) {
     const S = m.shifts[sh]; const g = {};
-    for (const r of S.recv) { const k = r.course + "|" + r.program; g[k] = g[k] || { course: r.course, program: r.program, total: 0, absent: 0, present: 0, umc: 0, received: 0 };
+    for (const r of S.recv) { const k = r.course + "|" + r.program + "|" + r.type; g[k] = g[k] || { course: r.course, program: r.program, type: r.type, total: 0, absent: 0, present: 0, umc: 0, received: 0 };
       for (const f of ["total", "absent", "present", "umc"]) g[k][f] += r[f]; g[k].received += r.received || 0; }
     Object.values(g).sort((a, b) => a.course.localeCompare(b.course)).forEach((x) => rows.push({ date: m.date, sh, name: (S.qp.find((q) => q.code === x.course) || {}).name || "", ...x }));
   }
   return `${sheet(A.s, `Answer Sheet Forwarding Memo – course-code-wise and program-wise (${esc(A.s.centreName)})`)}
-  <table><tr>${["S. No.", "Date", "Shift", "Course Code", "Course Name", "Program", "Total Students", "Absent", "Present", "UMC", "Answer Sheets Forwarded"].map(th).join("")}</tr>
-  ${rows.map((r, i) => `<tr>${td(i + 1)}${td(r.date)}${td(SHIFT_TIME[r.sh])}${td(r.course)}${td(r.name, "")}${td(r.program, "")}${td(r.total)}${td(r.absent)}${td(r.present)}${td(r.umc)}${td(r.received)}</tr>`).join("")}
-  <tr class="tot"><td colspan="6">Total</td>${["total", "absent", "present", "umc", "received"].map((k) => td(sum(rows.map((r) => r[k])))).join("")}</tr></table>
+  <table><tr>${["S. No.", "Date", "Shift", "Course Code", "Course Name", "Program", "Regular / Back", "Total Students", "Absent", "Present", "UMC", "Answer Sheets Forwarded"].map(th).join("")}</tr>
+  ${rows.map((r, i) => `<tr>${td(i + 1)}${td(r.date)}${td(SHIFT_TIME[r.sh])}${td(r.course)}${td(r.name, "")}${td(r.program, "")}${td(r.type)}${td(r.total)}${td(r.absent)}${td(r.present)}${td(r.umc)}${td(r.received)}</tr>`).join("")}
+  <tr class="tot"><td colspan="7">Total</td>${["total", "absent", "present", "umc", "received"].map((k) => td(sum(rows.map((r) => r[k])))).join("")}</tr></table>
   ${sig("Forwarded by (Centre Superintendent)", "Received by", "Date")}`;
 }
 

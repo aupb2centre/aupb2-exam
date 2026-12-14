@@ -1,8 +1,8 @@
 // AUPB2 Exam Centre – main application
 import { createDB, niceError } from "./db.js";
-import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent, inRange } from "./calc.js";
+import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent, inRange, subtractIv } from "./calc.js";
 import { parseList, seriesTo, boxOf } from "./serials.js";
-import { pdfPages, parseSeating, parseInvigilation, filterOurs, roomKey } from "./pdfparse.js";
+import { pdfPages, parseSeating, parseInvigilation, filterOurs, roomKey, floorKey } from "./pdfparse.js";
 import * as R from "./reports.js";
 import { exportDayWorkbook, readDayWorkbook } from "./excel.js";
 
@@ -144,6 +144,9 @@ function vSetup() {
   const pdfCards = A.pdf.map((p, i) => `<div class="card"><b>${esc(p.file)}</b> – ${p.type === "seat" ? "Seating plan" : p.type === "inv" ? "Invigilation duties" : "Not recognised"}
      ${p.type ? ` · date <b>${esc(p.date || "?")}</b> · shift <b>${p.shift ? SHIFT_NAME[p.shift] : "?"}</b> · rows in PDF: ${p.total} · <b>for our rooms: ${p.ours.length}</b>${p.type === "seat" ? ` (${p.ours.reduce((a, x) => a + x.students, 0)} students)` : ""}` : ""}
      ${p.warn.map((w) => `<div class="st warn">${esc(w)}</div>`).join("")}
+     ${(p.extra || []).length ? `<div class="banner info" style="margin-top:8px">⚠ This PDF also has room(s) on ${esc([...new Set(p.extra.map((x) => x.floor))].join(" / "))} that are <b>not in your room list</b>:
+       <div class="row" style="margin-top:6px">${p.extra.map((x) => `<label><input type="checkbox" class="xroom" value="${esc(x.room)}" ${mgr && !locked() ? "" : "disabled"}> <b>${esc(x.room)}</b>${x.students ? ` (${x.students} students)` : ""}</label>`).join("")}</div>
+       ${mgr && !locked() ? `<div style="margin-top:6px"><button class="small" data-act="addextra">Add the ticked rooms to the room list…</button> <span class="help">Tick only rooms that belong to our centre.</span></div>` : ""}</div>` : ""}
      ${p.type && p.ours.length ? `<div class="tw" style="max-height:240px;overflow:auto;margin-top:6px"><table class="t"><tr>${p.type === "seat" ? "<th>Room</th><th>Course</th><th>Program</th><th>Type</th><th>Enrolment from – to</th><th>Students</th>" : "<th>Room</th><th>Staff code</th><th>Name</th><th>Institute</th><th>Mobile</th>"}</tr>
        ${p.ours.map((r) => p.type === "seat" ? `<tr><td>${esc(r.room)}</td><td>${esc(r.course)}</td><td>${esc(r.program)}</td><td>${esc(r.examType)}</td><td class="mono">${esc(r.enrolFrom)} – ${esc(r.enrolTo)}</td><td class="n">${r.students}</td></tr>`
          : `<tr><td>${esc(r.room)}</td><td>${esc(r.code)}</td><td>${esc(r.name)}</td><td>${esc(r.inst)}</td><td>${esc(r.mobile)}</td></tr>`).join("")}</table></div>
@@ -183,25 +186,33 @@ function noRoomsMsg(all) {
   return near.length ? `No rows for our rooms. The PDF has ${near.join(", ")} – check the floor written for these rooms in Settings → Rooms.`
     : "No rows for our rooms in this PDF (none of the room numbers in Settings → Rooms appear in it).";
 }
+// filter a read PDF to our rooms, and list rooms on our floor(s) that are not in the room list yet
+function refilter(p) {
+  if (!p.type) return p;
+  p.ours = filterOurs(p.all, A.rooms, A.settings.floorFilter);
+  const floors = new Set(A.rooms.map((r) => floorKey(r.floor)).filter(Boolean).concat(A.settings.floorFilter ? [floorKey(A.settings.floorFilter)] : []));
+  const known = new Set(A.rooms.map((r) => roomKey(r.name)));
+  const ex = {};
+  for (const r of p.all) if (r.room && !known.has(r.room) && r.floor && floors.has(floorKey(r.floor))) {
+    ex[r.room] = ex[r.room] || { room: r.room, floor: r.floor, students: 0 }; ex[r.room].students += Number(r.students) || 0;
+  }
+  p.extra = Object.values(ex).sort((x, y) => x.room.localeCompare(y.room));
+  p.warn = p.baseWarn.slice();
+  if (!p.ours.length) p.warn.push(noRoomsMsg(p.all));
+  return p;
+}
 async function readPDF(file) {
   const pdfjs = await import("./vendor/pdf.min.mjs");
   pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.mjs", import.meta.url).href;
   const pages = await pdfPages(pdfjs, new Uint8Array(await file.arrayBuffer()));
   const text = pages.flat().map((i) => i.str).join(" ");
-  const roomsList = A.rooms.map((r) => r.name);
-  if (/Seating Plan/i.test(text) || /Course Code/i.test(text)) {
-    const s = parseSeating(pages); const ours = filterOurs(s.lines, A.rooms, A.settings.floorFilter);
-    const warn = [...s.warnings]; if (s.date && s.date !== A.date) warn.push(`This PDF is for ${s.date}, not ${A.date}.`);
-    if (!ours.length) warn.push(noRoomsMsg(s.lines || s.rows));
-    return { file: file.name, type: "seat", date: s.date, shift: s.shift, total: s.lines.length, ours, warn };
-  }
-  if (/Invigilator/i.test(text)) {
-    const s = parseInvigilation(pages); const ours = filterOurs(s.rows, A.rooms, A.settings.floorFilter);
-    const warn = [...s.warnings]; if (s.date && s.date !== A.date) warn.push(`This PDF is for ${s.date}, not ${A.date}.`);
-    if (!ours.length) warn.push(noRoomsMsg(s.lines || s.rows));
-    return { file: file.name, type: "inv", date: s.date, shift: s.shift, total: s.rows.length, ours, warn };
-  }
-  return { file: file.name, type: "", total: 0, ours: [], warn: ["This PDF is not a seating plan or an invigilation duty list."] };
+  let s, type;
+  if (/Seating Plan/i.test(text) || /Course Code/i.test(text)) { s = parseSeating(pages); type = "seat"; }
+  else if (/Invigilator/i.test(text)) { s = parseInvigilation(pages); type = "inv"; }
+  else return { file: file.name, type: "", total: 0, ours: [], extra: [], warn: ["This PDF is not a seating plan or an invigilation duty list."] };
+  const all = type === "seat" ? s.lines : s.rows;
+  const baseWarn = [...s.warnings]; if (s.date && s.date !== A.date) baseWarn.push(`This PDF is for ${s.date}, not ${A.date}.`);
+  return refilter({ file: file.name, type, date: s.date, shift: s.shift, total: all.length, all, baseWarn });
 }
 async function savePDF(p) {
   const sh = p.shift; if (!sh) throw new Error("Shift not found in the PDF.");
@@ -286,7 +297,7 @@ function vAS() {
         <td class="n">${r.seriesCount || ""}</td><td class="help">${esc(r.seriesBoxes)}</td>
         <td>${L("separate")}<div class="help">${r.lists.separate.count ? r.lists.separate.count + " · " + esc(r.separateBoxes) : ""}</div></td>
         <td class="n"><b>${r.totalIssued || ""}</b></td>
-        <td>${L("blank")}<div class="help">${r.lists.blank.autoCount ? `+ from Absentees: ${esc(r.lists.blank.auto)} · ` : ""}${r.lists.blank.count ? "total " + r.lists.blank.count : ""}</div></td><td>${L("damaged")}<div class="help">${r.lists.damaged.count || ""}</div></td>
+        <td>${L("blank")}<div class="help">${r.lists.blank.autoCount ? `+ from Absentees: ${esc(r.lists.blank.auto)} · ` : ""}${r.reused && r.reused.count ? `re-issued (UFM/replacement): ${r.reused.intervals.map((x) => (x.from === x.to ? x.from : x.from + "-" + x.to)).join(", ")} · ` : ""}${r.lists.blankAll.count ? "unused " + r.lists.blank.count : ""}</div></td><td>${L("damaged")}<div class="help">${r.lists.damaged.count || ""}</div></td>
         <td>${L("replacement")}<div class="help">${r.lists.replacement.count ? r.lists.replacement.count + " · " + esc(r.replacementBoxes) : ""}</div></td>
         <td>${L("ufm")}<div class="help">${r.ufmPairs.map((u) => `UFM ${esc(u.enrollment)}: seized ${esc(u.seized || "?")} → new ${esc(u.given || "none")}`).join("<br>")}${r.ufmPairs.length && r.lists.ufm.count ? "<br>" : ""}${r.lists.ufm.count ? "extra sheets total " + r.lists.ufm.count : ""}</div></td><td class="n">${r.net || ""}</td><td>${st(r.status)}</td></tr>`; }).join("")}
       </table></div>`;
@@ -368,14 +379,14 @@ function vRecv() {
   const tbl = (sh) => {
     const S = A.model.shifts[sh];
     if (!S.recv.length) return `<h3>${SHIFT_NAME[sh]}</h3><p class="muted">No seating plan loaded for this shift.</p>`;
-    return `<h3>${SHIFT_NAME[sh]} – ${SHIFT_TIME[sh]}</h3><div class="tw"><table class="t"><tr><th>Room</th><th>Course</th><th>Program</th><th>Total students</th><th>Absent</th><th>Present</th><th>UMC</th><th>Answer sheets received</th><th>Status</th></tr>
-      ${S.recv.map((r) => { const k = esc(JSON.stringify({ date: A.date, shift: sh, room: r.room, course_code: r.course, program: r.program }));
-        return `<tr><td>${esc(r.room)}</td><td>${esc(r.course)}</td><td>${esc(r.program)}</td><td class="n">${r.total}</td><td class="n">${r.absent}</td><td class="n">${r.present}</td><td class="n">${r.umc}</td>
+    return `<h3>${SHIFT_NAME[sh]} – ${SHIFT_TIME[sh]}</h3><div class="tw"><table class="t"><tr><th>Room</th><th>Course</th><th>Program</th><th>Regular / Back</th><th>Total students</th><th>Absent</th><th>Present</th><th>UMC</th><th>Answer sheets received</th><th>Status</th></tr>
+      ${S.recv.map((r) => { const k = esc(JSON.stringify({ date: A.date, shift: sh, room: r.room, course_code: r.course, program: r.program, exam_type: r.type }));
+        return `<tr><td>${esc(r.room)}</td><td>${esc(r.course)}</td><td>${esc(r.program)}</td><td>${esc(r.type)}</td><td class="n">${r.total}</td><td class="n">${r.absent}</td><td class="n">${r.present}</td><td class="n">${r.umc}</td>
         <td><input class="num" type="number" min="0" data-t="receiving" data-k="${k}" data-f="received" data-num value="${v(r.received)}" ${dis(ok)}></td><td>${st(r.status)}</td></tr>`; }).join("")}
-      <tr class="tot"><td colspan="3">Total</td><td class="n">${S.recv.reduce((a, r) => a + r.total, 0)}</td><td class="n">${S.recv.reduce((a, r) => a + r.absent, 0)}</td>
+      <tr class="tot"><td colspan="4">Total</td><td class="n">${S.recv.reduce((a, r) => a + r.total, 0)}</td><td class="n">${S.recv.reduce((a, r) => a + r.absent, 0)}</td>
       <td class="n">${S.recv.reduce((a, r) => a + r.present, 0)}</td><td class="n">${S.recv.reduce((a, r) => a + r.umc, 0)}</td><td class="n">${S.recv.reduce((a, r) => a + (r.received || 0), 0)}</td><td></td></tr></table></div>`;
   };
-  return `<h2>Answer Sheet Receiving – ${esc(A.date)}</h2><p class="sub">Rows come from the seating plan (room × course × program). Absent and UMC are counted from Absentees & UFM.</p>${lockBanner()}${SHIFTS.map(tbl).join("")}`;
+  return `<h2>Answer Sheet Receiving – ${esc(A.date)}</h2><p class="sub">Rows come from the seating plan (room × course × program × Regular/Back). Absent and UMC are counted from Absentees & UFM.</p>${lockBanner()}${SHIFTS.map(tbl).join("")}`;
 }
 
 // ---------------------------------------------------------------- boxes
@@ -386,10 +397,12 @@ function boxUsage() {
     for (const k of ["separate", "replacement", "ufm"]) iss.push(...parseList(r[k]).intervals);
     blank.push(...parseList(r.blank).intervals);
   }
-  for (const a of A.allAbs || []) { if (a.type === "UFM") iss.push(...parseList(a.new_serial).intervals); else blank.push(...parseList(a.omr_serial).intervals); }
+  const reissued = [];
+  for (const r of A.allIssue) for (const k of ["replacement", "ufm"]) reissued.push(...parseList(r[k]).intervals);
+  for (const a of A.allAbs || []) { if (a.type === "UFM") { iss.push(...parseList(a.new_serial).intervals); reissued.push(...parseList(a.new_serial).intervals); } else blank.push(...parseList(a.omr_serial).intervals); }
   // a serial written both here and on the Absentees page counts once
   const uni = (L) => { const o = []; L.slice().sort((x, y) => x.from - y.from).forEach((x) => { const l = o[o.length - 1]; if (l && x.from <= l.to + 1) l.to = Math.max(l.to, x.to); else o.push({ ...x }); }); return o; };
-  iss.splice(0, iss.length, ...uni(iss)); blank.splice(0, blank.length, ...uni(blank));
+  iss.splice(0, iss.length, ...uni(iss)); blank.splice(0, blank.length, ...subtractIv(uni(blank), uni(reissued)));   // a returned blank given again is not unused
   const ov = (b, list) => list.reduce((a, iv) => a + Math.max(0, Math.min(iv.to, b.serial_to) - Math.max(iv.from, b.serial_from) + 1), 0);
   return A.boxes.map((b) => { const n = b.serial_from && b.serial_to ? b.serial_to - b.serial_from + 1 : 0; const i = ov(b, iss), bl = ov(b, blank);
     return { ...b, sheets: n, issued: i, blank: bl, net: i - bl, balance: n - i + bl }; });
@@ -523,13 +536,18 @@ async function doTrack(q) {
     const where = (h) => `${h.date} ${SHIFT_NAME[h.shift]}, room ${h.room}`;
     let verdict;
     if (!hits.length) verdict = box != null ? `Not issued yet – still in Box ${box}.` : "Not found anywhere – not issued and not in the box register.";
-    else if (iss.length > 1 && new Set(iss.map(where)).size > 1) verdict = `⚠ Entered as issued more than once: ${[...new Set(iss.map(where))].join(" and ")} – please check the registers.`;
+    else if (iss.length > 1 && new Set((back.some((h) => h.kind === "blank") ? iss.filter((h) => h.kind !== "ufm" && h.kind !== "replacement") : iss).map(where)).size > 1) verdict = `⚠ Entered as issued more than once: ${[...new Set(iss.map(where))].join(" and ")} – please check the registers.`;
     else if (!iss.length) verdict = `Shown as ${back.map((h) => KIND[h.kind].toLowerCase()).join(" / ")} on ${where(back[0])}, but not entered as issued.`;
     else {
-      const b = back.find((h) => where(h) === where(iss[0]));
-      verdict = `Used on ${where(iss[0])}` + (iss[0].kind === "replacement" ? " (as replacement sheet)" : iss[0].kind === "ufm" ? (/given to/.test(iss[0].entry) ? " (UFM: " + iss[0].entry.replace(/^Absentees & UFM: /, "") + ")" : " (for UFM / other use)") : "") +
-        (b ? (b.kind === "blank" ? " – returned unused (blank)." : b.kind === "seized" ? " – seized in a UFM case (" + b.entry.replace(/^Absentees & UFM: /, "") + ")." : " – damaged / cancelled.") : " – used by a student.");
-      const later = hits.filter((h) => dk(h.date) > dk(iss[0].date) || (h.date === iss[0].date && SR[h.shift] > SR[iss[0].shift]));
+      const prim = iss.find((h) => h.kind === "series" || h.kind === "separate") || iss[0];
+      const wasBlank = back.some((h) => h.kind === "blank");
+      const reiss = wasBlank ? iss.find((h) => h !== prim && (h.kind === "ufm" || h.kind === "replacement")) : null;
+      const b = reiss ? null : back.find((h) => where(h) === where(prim));
+      verdict = `Used on ${where(prim)}` + (prim.kind === "replacement" ? " (as replacement sheet)" : prim.kind === "ufm" ? (/given to/.test(prim.entry) ? " (UFM: " + prim.entry.replace(/^Absentees & UFM: /, "") + ")" : " (for UFM / other use)") : "") +
+        (reiss ? ` – returned blank, then given again${where(reiss) !== where(prim) ? " in " + where(reiss) : ""} ${reiss.kind === "ufm" ? "to a UFM student" : "as a replacement sheet"}${/given to/.test(reiss.entry) ? " (" + reiss.entry.replace(/^Absentees & UFM: /, "") + ")" : ""} – used.` : "") +
+        (reiss ? "" : b ? (b.kind === "blank" ? " – returned unused (blank)." : b.kind === "seized" ? " – seized in a UFM case (" + b.entry.replace(/^Absentees & UFM: /, "") + ")." : " – damaged / cancelled.") : " – used by a student.");
+      if (reiss) verdict = verdict.replace(/ \(UFM: [^)]*\)/, "");
+      const later = hits.filter((h) => dk(h.date) > dk(prim.date) || (h.date === prim.date && SR[h.shift] > SR[prim.shift]));
       if (later.length && !b) verdict += " ⚠ Also appears later: " + later.map(where).join(", ");
     }
     return { n, hits, box, boxDate: bx && bx.received_on ? bx.received_on : "", ufm, verdict };
@@ -773,6 +791,19 @@ const acts = {
     toast(`Reading ${files.length} PDF(s)…`); A.pdf = [];
     for (const f of files) { try { A.pdf.push(await readPDF(f)); } catch (e) { A.pdf.push({ file: f.name, type: "", ours: [], total: 0, warn: ["Could not read this PDF: " + niceError(e)] }); } }
     render();
+  },
+  async addextra() {
+    // rooms from all read PDFs; capacity = students in the seating plan (if a seating plan has the room)
+    const ex = {};
+    for (const p of A.pdf) for (const x of p.extra || []) { ex[x.room] = ex[x.room] || { ...x, students: 0 }; if (p.type === "seat") ex[x.room].students = Math.max(ex[x.room].students, x.students); }
+    const ticked = new Set([...document.querySelectorAll("input.xroom:checked")].map((x) => x.value));
+    const list = Object.values(ex).filter((x) => ticked.has(x.room));
+    if (!list.length) return toast("Tick the room(s) to add first.", true);
+    if (!confirm(`Add these room(s) to the room list?\n\n${list.map((x) => `${x.room} – ${x.floor} – capacity ${x.students || "(not known – fill in later)"}`).join("\n")}\n\nCapacity is taken from the students in the seating plan; you can change it in Settings & Users → Rooms.`)) return;
+    let sort = Math.max(0, ...A.rooms.map((r) => r.sort || 0));
+    await db.upsert("rooms", list.map((x) => ({ name: x.room, floor: x.floor, capacity: x.students || null, sort: ++sort, remarks: "added from PDF " + A.date })));
+    A.rooms = await db.select("rooms", {}, ["sort", "name"]);
+    A.pdf.forEach(refilter); toast(`${list.length} room(s) added. The PDFs below are now read again – check and save them.`); await refresh();
   },
   async pdfsave(el) { const p = A.pdf[Number(el.dataset.i)]; await savePDF(p); A.pdf.splice(Number(el.dataset.i), 1); A.days = await db.select("days"); await refresh(); },
   async roomtoggle(el) {

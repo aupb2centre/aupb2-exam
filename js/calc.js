@@ -37,6 +37,25 @@ function mergeLists(typedText, autoText) {
   return { intervals: out, count: out.reduce((n, x) => n + x.to - x.from + 1, 0), bad: a.bad.concat(b.bad), auto: autoText, autoCount: b.count };
 }
 
+// interval helpers
+function unionIv(list) { const o = []; list.slice().sort((x, y) => x.from - y.from).forEach((x) => { const l = o[o.length - 1]; if (l && x.from <= l.to + 1) l.to = Math.max(l.to, x.to); else o.push({ from: x.from, to: x.to }); }); return o; }
+function intersectIv(a, b) { const o = []; for (const x of a) for (const y of b) { const f = Math.max(x.from, y.from), t = Math.min(x.to, y.to); if (f <= t) o.push({ from: f, to: t }); } return unionIv(o); }
+export function subtractIv(a, b) {
+  let out = a.map((x) => ({ from: x.from, to: x.to }));
+  for (const y of b) out = out.flatMap((x) => (y.to < x.from || y.from > x.to ? [x] : [...(y.from > x.from ? [{ from: x.from, to: y.from - 1 }] : []), ...(y.to < x.to ? [{ from: y.to + 1, to: x.to }] : [])]));
+  return out;
+}
+const cnt = (L) => L.reduce((n, x) => n + x.to - x.from + 1, 0);
+function withIv(L, iv) { return { ...L, intervals: iv, count: cnt(iv) }; }
+// exam type (Regular / Back Paper) of an absentee: from the seating-plan row whose enrollment range holds the student
+export function absExamType(a, allocs) {
+  const same = allocs.filter((x) => x.shift === a.shift && x.room === a.room && x.course_code === a.course_code && (x.program || "") === (a.program || ""));
+  const hit = same.find((x) => inRange(a.enrollment, x.enrol_from, x.enrol_to));
+  if (hit) return hit.exam_type || "Regular";
+  const types = [...new Set(same.map((x) => x.exam_type || "Regular"))];
+  return types.length === 1 ? types[0] : "Regular";
+}
+
 export function roomsUsedFor(day, masterRooms, allocations, sh) {
   const order = masterRooms.slice().sort((a, b) => (a.sort || 0) - (b.sort || 0)).map((r) => r.name);
   const sortRooms = (set) => order.filter((r) => set.has(r)).concat([...set].filter((r) => !order.includes(r)).sort());
@@ -95,18 +114,20 @@ export function buildDay(d) {
       r.lists.ufm = mergeLists(e.ufm, absSerials(d.absentees, sh, room, "UFM"));
       r.ufmPairs = d.absentees.filter((a) => a.shift === sh && a.room === room && a.type === "UFM")
         .map((a) => ({ enrollment: a.enrollment, seized: String(a.omr_serial || "").trim(), given: String(a.new_serial || "").trim() }));
-      for (const k of ["separate", "replacement", "ufm"]) r.lists[k].intervals.forEach((iv) => r.issued.push({ ...iv, kind: k }));
+      // a blank sheet returned in this room and then given again (to a UFM student or as a replacement) is not unused any more,
+      // and it is not an extra sheet either (it was already issued to this room)
+      const reU = intersectIv(r.lists.blank.intervals, r.lists.ufm.intervals), reR = intersectIv(subtractIv(r.lists.blank.intervals, reU), r.lists.replacement.intervals);
+      r.reused = { intervals: unionIv(reU.concat(reR)), count: cnt(reU) + cnt(reR) }; r.reusedRepl = cnt(reR);
+      r.lists.blankAll = r.lists.blank;
+      r.lists.blank = withIv(r.lists.blank, subtractIv(r.lists.blank.intervals, r.reused.intervals));
+      r.lists.ufm = withIv(r.lists.ufm, subtractIv(r.lists.ufm.intervals, reU));
+      r.lists.replacement = withIv(r.lists.replacement, subtractIv(r.lists.replacement.intervals, reR));
+      r.lists.separate.intervals.forEach((iv) => r.issued.push({ ...iv, kind: "separate" }));
       r.totalIssued = r.seriesCount + r.lists.separate.count;
-      r.net = r.totalIssued + r.lists.replacement.count + r.lists.ufm.count - r.lists.blank.count - r.lists.damaged.count;
       r.seriesBoxes = r.seriesCount ? boxesText([{ from, to }], d.boxes) : "";
       r.separateBoxes = r.lists.separate.count ? boxesText(r.lists.separate.intervals, d.boxes) : "";
-      r.replacementBoxes = r.lists.replacement.count ? boxesText(r.lists.replacement.intervals, d.boxes) : "";
-      const inIssued = (k) => sum(r.lists[k].intervals.map((iv) => sum(r.issued.map((x) => overlapLen(iv, x)))));
-      r.returnedOutside = inIssued("blank") < r.lists.blank.count || inIssued("damaged") < r.lists.damaged.count;
-      // the seized UFM sheet must be one that was issued to this room
-      r.seizedOutside = r.ufmPairs.some((u) => u.seized && sum(parseList(u.seized).intervals.map((iv) => sum(r.issued.filter((x) => x.kind !== "ufm").map((x) => overlapLen(iv, x))))) < parseList(u.seized).count);
-      r.issued.forEach((iv) => issuedAll.push({ date: d.date, shift: sh, room, ...iv }));
-      return r;
+      r.reusedTo = []; r.reusedFrom = [];
+      return r;   // finished after both shifts are known (re-issued blank sheets can move between rooms)
     });
     // ---------- invigilators
     const inv = Object.fromEntries([...new Set(rooms.concat(d.invigilations.filter((i) => i.shift === sh).map((i) => i.room)))].map((room) => [room, d.invigilations.filter((i) => i.shift === sh && i.room === room)
@@ -116,24 +137,64 @@ export function buildDay(d) {
     // ---------- receiving (room × course × program, from the seating plan)
     const groups = {};
     for (const a of allocs) {
-      const k = [a.room, a.course_code, a.program || ""].join("|");
-      groups[k] = groups[k] || { room: a.room, course: a.course_code, program: a.program || "", total: 0 };
+      const type = a.exam_type || "Regular";
+      const k = [a.room, a.course_code, a.program || "", type].join("|");
+      groups[k] = groups[k] || { room: a.room, course: a.course_code, program: a.program || "", type, total: 0 };
       groups[k].total += Number(a.students) || 0;
     }
+    const absT = abs.map((x) => ({ ...x, examType: absExamType(x, allocs) }));
     const roomOrder = (rm) => { const i = rooms.indexOf(rm); return i < 0 ? 999 : i; };
-    const recv = Object.values(groups).sort((a, b) => roomOrder(a.room) - roomOrder(b.room) || a.course.localeCompare(b.course) || a.program.localeCompare(b.program))
-      .map((g) => {
-        const same = (x) => x.room === g.room && x.course_code === g.course && (x.program || "") === g.program;
-        const absent = abs.filter((x) => x.type === "Absent" && same(x)).length;
-        const umc = abs.filter((x) => x.type === "UFM" && same(x)).length;
-        const e = d.receiving.find((x) => x.shift === sh && x.room === g.room && x.course_code === g.course && (x.program || "") === g.program) || {};
+    const recv = Object.values(groups).sort((a, b) => roomOrder(a.room) - roomOrder(b.room) || a.course.localeCompare(b.course) || a.program.localeCompare(b.program) || a.type.localeCompare(b.type) * -1)
+      .map((g, i, all) => {
+        const same = (x) => x.room === g.room && x.course_code === g.course && (x.program || "") === g.program && x.examType === g.type;
+        const absList = absT.filter((x) => x.type === "Absent" && same(x));
+        const absent = absList.length;
+        const umc = absT.filter((x) => x.type === "UFM" && same(x)).length;
+        const onlyType = all.filter((y) => y.room === g.room && y.course === g.course && y.program === g.program).length === 1;
+        const e = d.receiving.find((x) => x.shift === sh && x.room === g.room && x.course_code === g.course && (x.program || "") === g.program && (x.exam_type || "") === g.type)
+          || (onlyType ? d.receiving.find((x) => x.shift === sh && x.room === g.room && x.course_code === g.course && (x.program || "") === g.program && !x.exam_type) : null) || {};
         const received = num(e.received), present = g.total - absent;
-        return { ...g, absent, umc, present, received, status: received === null ? "Enter received" : received !== present ? "Received ≠ present" : "OK" };
+        // blank sheets returned: the absentees of this row; serials not tied to an absentee go on the room's first row
+        const own = parseList(absList.map((x) => x.omr_serial).filter(Boolean).join(", "));
+        const firstOfRoom = !all.slice(0, i).some((y) => y.room === g.room);
+        const tied = parseList(absT.filter((x) => x.type === "Absent" && x.room === g.room).map((x) => x.omr_serial).filter(Boolean).join(", ")).intervals;
+        return { ...g, absent, umc, present, received, returned: own, returnedOther: { intervals: [], count: 0 }, firstOfRoom, tied,
+          status: received === null ? "Enter received" : received !== present ? "Received ≠ present" : "OK" };
       });
     res.shifts[sh] = { rooms, codes, qp, as, inv, abs, recv, roomStudents, capacity,
       totals: { atCentre: sum(qp.map((q) => q.atCentre)), received: sum(qp.map((q) => q.received)), issued: sum(qp.map((q) => q.issued)),
         unused: sum(qp.map((q) => q.unused)), back: sum(qp.map((q) => q.back)), sent: sum(qp.map((q) => q.sent)),
         file: sum(qp.map((q) => q.file)), submitted: sum(qp.map((q) => q.submitted)) } };
+  }
+
+  // ---------- blank sheets returned in one room and given again in another room (same day)
+  const fmt = (L) => L.map((x) => (x.from === x.to ? String(x.from) : `${x.from}-${x.to}`)).join(", ");
+  const allAS = SHIFTS.flatMap((sh) => res.shifts[sh].as.map((r) => ({ sh, r })));
+  for (const { sh, r } of allAS) for (const k of ["ufm", "replacement"]) for (const { sh: sh2, r: x } of allAS) {
+    if (x === r || !r.lists[k].count || !x.lists.blank.count) continue;
+    const ov = intersectIv(r.lists[k].intervals, x.lists.blank.intervals); if (!ov.length) continue;
+    x.lists.blank = withIv(x.lists.blank, subtractIv(x.lists.blank.intervals, ov));
+    x.reused = { intervals: unionIv(x.reused.intervals.concat(ov)), count: x.reused.count + cnt(ov) };
+    x.reusedTo.push(`${fmt(ov)} → ${SHIFT_NAME[sh]} ${r.room}`);
+    r.lists[k] = withIv(r.lists[k], subtractIv(r.lists[k].intervals, ov)); if (k === "replacement") r.reusedRepl += cnt(ov);
+    r.reusedFrom.push(`${fmt(ov)} ← blank from ${SHIFT_NAME[sh2]} ${x.room}`);
+  }
+  for (const { sh, r } of allAS) {
+    for (const k of ["replacement", "ufm"]) r.lists[k].intervals.forEach((iv) => r.issued.push({ ...iv, kind: k }));
+    r.net = r.totalIssued + r.lists.replacement.count + r.lists.ufm.count - r.lists.blank.count - r.lists.damaged.count;
+    r.replacementBoxes = r.lists.replacement.count ? boxesText(r.lists.replacement.intervals, d.boxes) : "";
+    const inIssued = (L) => sum(L.intervals.map((iv) => sum(r.issued.map((x) => overlapLen(iv, x)))));
+    r.returnedOutside = inIssued(r.lists.blank) < r.lists.blank.count || inIssued(r.lists.damaged) < r.lists.damaged.count;
+    // the seized UFM sheet must be one that was issued to this room
+    r.seizedOutside = r.ufmPairs.some((u) => u.seized && sum(parseList(u.seized).intervals.map((iv) => sum(r.issued.filter((x) => x.kind !== "ufm").map((x) => overlapLen(iv, x))))) < parseList(u.seized).count);
+    r.issued.forEach((iv) => issuedAll.push({ date: d.date, shift: sh, room: r.room, ...iv }));
+  }
+  // receiving: blank sheets of a room not tied to an absentee go on the room's first row
+  for (const sh of SHIFTS) for (const g of res.shifts[sh].recv) {
+    const ar = g.firstOfRoom && res.shifts[sh].as.find((x) => x.room === g.room);
+    if (ar) { const iv = subtractIv(ar.lists.blank.intervals, g.tied); g.returnedOther = { intervals: iv, count: cnt(iv) }; }
+    // a returned blank given again is not "returned" any more
+    if (ar || g.returned.count) { const base = res.shifts[sh].as.find((x) => x.room === g.room); if (base && base.reused.count) g.returned = withIv(g.returned, subtractIv(g.returned.intervals, base.reused.intervals)); }
   }
 
   // ---------- overlaps (same day and other days)
@@ -156,7 +217,7 @@ export function buildDay(d) {
       : r.seizedOutside ? "UFM seized sheet not issued to this room"
       : r.students && !r.totalIssued ? "Not issued"
       : r.totalIssued !== r.students ? `Issued (${r.totalIssued}) ≠ students (${r.students})`
-      : L.damaged.count !== L.replacement.count ? "Replacement ≠ damaged" : "OK";
+      : L.damaged.count !== L.replacement.count + (r.reusedRepl || 0) ? "Replacement ≠ damaged" : "OK";
   }
   res.issuedAll = issuedAll;
   return res;

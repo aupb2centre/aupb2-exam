@@ -166,7 +166,13 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
     let p = 0, s = 0;
     rooms.forEach((rm) => S[sh].qp.slice(0, NQP).forEach((q) => {
       if (!q.rooms[rm]) return;
-      const groups = S[sh].recv.filter((g) => g.room === rm && g.course === q.code);
+      // the workbook has no Regular/Back column: the two parts of a programme are added together
+      const byProg = {};
+      for (const g of S[sh].recv.filter((g) => g.room === rm && g.course === q.code)) {
+        const x = byProg[g.program] = byProg[g.program] || { program: g.program, total: 0, received: null };
+        x.total += g.total; if (g.received !== null && g.received !== undefined) x.received = (x.received || 0) + g.received;
+      }
+      const groups = Object.values(byProg);
       if (!groups.length) return;
       const r = RCVP0[sh] + p++; if (p > NPAIR) return;
       ed("RCV").set("D" + r, dsProg(sh, rm, q.code, groups[0].program)); ed("RCV").set("I" + r, groups[0].received);
@@ -274,7 +280,13 @@ export async function readDayWorkbook(file, c, students) {
       const hit = allocs.find((a) => a.room === room && a.course_code === course && dsProgramOf(a, students) === dsName);
       return hit ? hit.program || "" : dsName;
     };
-    const addRecv = (room, course, prog, rec) => { if (!room || !course || rec === null) return; out.recv.push({ shift: sh, room, course_code: course, program: back(room, course, prog), received: rec }); };
+    const addRecv = (room, course, prog, rec) => {
+      if (!room || !course || rec === null) return;
+      const program = back(room, course, prog);
+      const types = [...new Set(allocs.filter((a) => a.room === room && a.course_code === course && (a.program || "") === program).map((a) => a.exam_type || "Regular"))];
+      if (types.length > 1) { warn.push(`${room} ${course} ${program}: has Regular and Back Paper students – enter its received count on the Answer Sheet Receiving page.`); return; }
+      out.recv.push({ shift: sh, room, course_code: course, program, exam_type: types[0] || "Regular", received: rec });
+    };
     for (let i = 0; i < NPAIR; i++) { const r = RCVP0[sh] + i; const room = str(val("RCV", "A" + r)), course = str(val("RCV", "B" + r));
       let prog = str(val("RCV", "C" + r)); if (/^Select/.test(prog)) prog = str(val("RCV", "D" + r));
       const rec = numv(val("RCV", "I" + r));

@@ -6,7 +6,7 @@ const KEYS = {
   app_settings: ["key"], profiles: ["id"], rooms: ["name"], staff: ["code"], courses: ["date", "shift", "code"],
   students: ["date", "shift", "enrollment"], days: ["date"], allocations: ["id"], invigilations: ["id"],
   qp_entries: ["date", "shift", "course_code"], boxes: ["box_no"], as_issues: ["date", "shift", "room"],
-  absentees: ["id"], receiving: ["date", "shift", "room", "course_code", "program"], audit_log: ["id"],
+  absentees: ["id"], receiving: ["date", "shift", "room", "course_code", "program", "exam_type"], audit_log: ["id"],
 };
 
 const nice = (e) => {

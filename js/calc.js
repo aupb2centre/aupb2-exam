@@ -156,16 +156,18 @@ export function buildDay(d) {
         const onlyType = all.filter((y) => y.room === g.room && y.course === g.course && y.program === g.program).length === 1;
         const e = d.receiving.find((x) => x.shift === sh && x.room === g.room && x.course_code === g.course && (x.program || "") === g.program && (x.exam_type || "") === g.type)
           || (onlyType ? d.receiving.find((x) => x.shift === sh && x.room === g.room && x.course_code === g.course && (x.program || "") === g.program && !x.exam_type) : null) || {};
-        const received = num(e.received), present = g.total - absent;
+        const typed = num(e.received), present = g.total - absent;
         // extra sheets given to this row's UFM students (new sheet against the seized one)
         const extra = sum(absT.filter((x) => x.type === "UFM" && same(x)).map((x) => parseList(x.new_serial).count));
         // blank sheets returned: the absentees of this row; serials not tied to an absentee go on the room's first row
         const own = parseList(absList.map((x) => x.omr_serial).filter(Boolean).join(", "));
         const firstOfRoom = !all.slice(0, i).some((y) => y.room === g.room);
         const tied = parseList(absT.filter((x) => x.type === "Absent" && x.room === g.room).map((x) => x.omr_serial).filter(Boolean).join(", ")).intervals;
-        return { ...g, absent, umc, present, received, extra, returned: own, absRolls: absList.map((x) => x.enrollment), firstOfRoom, tied,
+        // received: filled automatically as present + UFM extra; a number typed by the coordinator replaces it
+        const received = typed === null ? present + extra : typed;
+        return { ...g, absent, umc, present, received, typed, auto: typed === null, extra, returned: own, absRolls: absList.map((x) => x.enrollment), firstOfRoom, tied,
           expected: present + extra,
-          status: received === null ? "Enter received" : received !== present + extra ? (extra ? `Received ≠ present + UFM extra (${present} + ${extra})` : "Received ≠ present") : "OK" };
+          status: received !== present + extra ? (extra ? `Received ≠ present + UFM extra (${present} + ${extra})` : "Received ≠ present") : "OK" };
       });
     // absentees that fit no seating row (room × course × programme) would be lost from the receiving counts
     const absUnmatched = absT.filter((x) => !recv.some((g) => x.room === g.room && x.course_code === g.course && (x.program || "") === g.program && x.examType === g.type));

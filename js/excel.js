@@ -172,10 +172,10 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
       if (!groups.length) return;
       const r = RCVP0[sh] + p++; if (p > NPAIR) return;
       const typ = (g) => (g.type && g.type !== "Regular" ? g.type : null);
-      ed("RCV").set("D" + r, dsProg(sh, rm, q.code, groups[0].program)); ed("RCV").set("I" + r, groups[0].received); ed("RCV").set("P" + r, typ(groups[0]));
+      ed("RCV").set("D" + r, dsProg(sh, rm, q.code, groups[0].program)); ed("RCV").set("I" + r, groups[0].typed); ed("RCV").set("P" + r, typ(groups[0]));
       groups.slice(1).forEach((g) => { const rr = RCVS0[sh] + s++; if (s > NSPLIT) return; const R = ed("RCV");
         R.set("A" + rr, rm); R.set("B" + rr, q.code); R.set("D" + rr, dsProg(sh, rm, q.code, g.program)); R.set("E" + rr, g.total);
-        R.set("I" + rr, g.received); R.set("P" + rr, typ(g)); });
+        R.set("I" + rr, g.typed); R.set("P" + rr, typ(g)); });
     }));
     if (p > NPAIR || s > NSPLIT) warn.push(`${sh}: receiving has more rows than the workbook holds.`);
   }

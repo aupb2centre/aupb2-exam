@@ -438,7 +438,7 @@ function vReports() {
   const b = (id, name, show = true) => (show ? `<button class="sec" data-act="report" data-r="${id}">${name}</button>` : "");
   return `<h2>Day Reports – ${esc(A.date)}</h2><p class="sub">Each report opens as a print preview in your formats. Press <b>Print</b> (or save as PDF). Morning and Evening are on separate pages.</p>
    <div class="card"><b>Question papers</b><div class="row" style="margin-top:8px">${b("qproom", "Room-wise Question Paper", canQP())}${b("ho", "Question Paper Handover to COE", canQP())}${b("qpp", "Question Paper Performa", canQP())}</div></div>
-   <div class="card"><b>Answer sheets</b><div class="row" style="margin-top:8px">${b("asreg", "Answer Sheet Issuing Register", canAS())}${b("omr", "OMR Sheet Record", canAS())}${b("rcvp", "Answer Sheet Receiving Performa", canAS())}${b("absl", "Absentee & UFM Record", canAS())}</div>
+   <div class="card"><b>Answer sheets</b><div class="row" style="margin-top:8px">${b("asreg", "Answer Sheet Issuing Register", canAS())}${b("omr", "OMR Sheet Record", canAS())}${b("rcvp", "Answer Sheet Receiving Performa", canAS())}${b("rcvv", "Receiving Performa – Room Visit (blank)", canAS())}${b("absl", "Absentee & UFM Record", canAS())}</div>
      <div class="row" style="margin-top:8px">${b("cwise", "Course-wise Answer Sheets Received", canAS())}${canAS() ? `<button class="sec" data-act="dayrep" data-r="s_fwd">Forwarding Memo (course & program-wise)</button><button class="sec" data-act="dayrep" data-r="s_cons">Daily Consumption of Answer-Books</button><button class="sec" data-act="dayrep" data-r="s_issue">OMR Issue Register (with cross-day check)</button>` : ""}</div></div>
    <div class="card"><b>Invigilators</b><div class="row" style="margin-top:8px">${b("invr", "Invigilator Record")}</div></div>
    ${isMgr() ? `<div class="card"><b>Excel day workbook</b> <span class="help">– the same workbook as before, filled with today's data. Keep it as the offline back-up; if the internet fails, continue in it and import it later.</span>
@@ -847,7 +847,7 @@ const acts = {
   async report(el) {
     const c = ctxDay(); const r = el.dataset.r;
     const map = { qproom: [R.qpRoomwise, true], ho: [R.handover, true], qpp: [R.qpPerforma, false], asreg: [R.asRegister, true], omr: [R.omrRecord, true],
-      rcvp: [R.receivingPerforma, true], absl: [R.absenteeList, false], cwise: [R.courseWise, false], invr: [R.invigilatorRecord, true] };
+      rcvp: [R.receivingPerforma, true], rcvv: [R.roomVisitPerforma, true], absl: [R.absenteeList, false], cwise: [R.courseWise, false], invr: [R.invigilatorRecord, true] };
     openReport(map[r][0](c), map[r][1]);
   },
   async dayrep(el) {

@@ -163,7 +163,7 @@ export function buildDay(d) {
         const own = parseList(absList.map((x) => x.omr_serial).filter(Boolean).join(", "));
         const firstOfRoom = !all.slice(0, i).some((y) => y.room === g.room);
         const tied = parseList(absT.filter((x) => x.type === "Absent" && x.room === g.room).map((x) => x.omr_serial).filter(Boolean).join(", ")).intervals;
-        return { ...g, absent, umc, present, received, extra, returned: own, firstOfRoom, tied,
+        return { ...g, absent, umc, present, received, extra, returned: own, absRolls: absList.map((x) => x.enrollment), firstOfRoom, tied,
           expected: present + extra,
           status: received === null ? "Enter received" : received !== present + extra ? (extra ? `Received ≠ present + UFM extra (${present} + ${extra})` : "Received ≠ present") : "OK" };
       });

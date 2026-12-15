@@ -100,18 +100,23 @@ export function invigilatorRecord(c) {
   });
 }
 
+// number of printed rows of each room (for the merged Room no. cell)
+const roomSpans = (S, extraRow) => { const n = {}; S.recv.forEach((r, i) => { n[r.room] = (n[r.room] || 0) + 1; const last = !S.recv[i + 1] || S.recv[i + 1].room !== r.room; if (last && extraRow && extraRow(r.room)) n[r.room]++; }); return n; };
+const roomCell = (r, first, spans) => (first ? `<td class="c" rowspan="${spans[r.room]}"><b>${esc(r.room)}</b></td>` : "");
+
 export function receivingPerforma(c) {
   return shifts(c.m, (sh, S) => {
     let prev = "";
     const unl = Object.fromEntries((S.recvUnlinked || []).map((u) => [u.room, u]));
+    const spans = roomSpans(S, (room) => unl[room]);
     const retTxt = (L, notes) => (L.count ? `${L.count}: ${listTxt(L)}${notes.length ? "; re-issued: " + notes.join("; ") : ""}` : "Nil");
     const recTxt = (r) => (r.extra ? `${v(r.received)} (incl. ${r.extra} UFM)` : r.received);
     const rows = S.recv.map((r, i) => {
       const first = r.room !== prev; prev = r.room;
       const last = !S.recv[i + 1] || S.recv[i + 1].room !== r.room;
       // each row shows the blank sheets of its own absentees (programme / Regular-Back); Nil if none
-      let html = `<tr>${td(first ? r.room : "")}${td(r.course)}${td(r.program, "")}${td(r.type)}${td(r.total)}${td(r.absent)}${td(r.present)}${td(r.umc)}${td(retTxt(r.returned, r.reissue || []), "")}${td(recTxt(r))}<td></td><td></td></tr>`;
-      if (last && unl[r.room]) html += `<tr>${td("")}<td colspan="7" class="c"><i>Blank sheets of ${esc(r.room)} not linked to an absent student</i></td>${td(retTxt(unl[r.room].L, unl[r.room].reissue), "")}<td></td><td></td><td></td></tr>`;
+      let html = `<tr>${roomCell(r, first, spans)}${td(r.course)}${td(r.program, "")}${td(r.type)}${td(r.total)}${td(r.absent)}${td(r.present)}${td(r.umc)}${td(retTxt(r.returned, r.reissue || []), "")}${td(recTxt(r))}<td></td><td></td></tr>`;
+      if (last && unl[r.room]) html += `<tr><td colspan="7" class="c"><i>Blank sheets of ${esc(r.room)} not linked to an absent student</i></td>${td(retTxt(unl[r.room].L, unl[r.room].reissue), "")}<td></td><td></td><td></td></tr>`;
       return html; }).join("");
     const ex = sum(S.recv.map((r) => r.extra || 0));
     return `<h1>Amity University, Mohali ${esc(c.s.session)}</h1><div class="meta">Date: ${c.date}, Shift: ${SHIFT_TIME[sh]} &nbsp; (Answer sheet Receiving Performa) &nbsp; Centre: ${esc(c.s.centreName)}</div>
@@ -119,6 +124,24 @@ export function receivingPerforma(c) {
     ${rows}<tr class="tot"><td colspan="4">Total</td>${td(sum(S.recv.map((r) => r.total)))}${td(sum(S.recv.map((r) => r.absent)))}${td(sum(S.recv.map((r) => r.present)))}${td(sum(S.recv.map((r) => r.umc)))}<td></td>${td(sum(S.recv.map((r) => r.received)) + (ex ? ` (incl. ${ex} UFM)` : ""))}<td colspan="2"></td></tr></table>
     ${ex ? `<p class="note">“incl. n UFM” = the received count includes n extra answer sheet(s) given to UFM students against the seized sheets.</p>` : ""}
     ${sig("Centre Superintendent", "Coordinator")}`;
+  });
+}
+
+// the same performa for the coordinator's round of the rooms during the exam:
+// total students, absent students and their roll numbers are printed; the rest is filled by hand in the room
+export function roomVisitPerforma(c) {
+  return shifts(c.m, (sh, S) => {
+    let prev = "";
+    const spans = roomSpans(S);
+    const rows = S.recv.map((r) => {
+      const first = r.room !== prev; prev = r.room;
+      const rolls = (r.absRolls || []).join(", ");
+      return `<tr>${roomCell(r, first, spans)}${td(r.course)}${td(r.program, "")}${td(r.type)}${td(r.total)}${td(r.absent)}<td class="rolls">${esc(rolls)}</td><td></td><td></td><td></td><td></td><td></td></tr>`; }).join("");
+    return `<h1>Amity University, Mohali ${esc(c.s.session)}</h1><div class="meta">Date: ${c.date}, Shift: ${SHIFT_TIME[sh]} &nbsp; (Answer sheet Receiving Performa – Room Visit) &nbsp; Centre: ${esc(c.s.centreName)}</div>
+    <table class="tall"><tr>${["Room no.", "Course Code", "Program", "Regular / Back", "TOTAL STUDENTS", "Absent students", "Roll No. of absent students (entered)", "Present students", "UMC", "Count of OMR sheets returned", "Serial No. of OMR sheets returned", "Signatures of Invigilators"].map(th).join("")}</tr>
+    ${rows}<tr class="tot"><td colspan="4">Total</td>${td(sum(S.recv.map((r) => r.total)))}${td(sum(S.recv.map((r) => r.absent)))}<td colspan="6"></td></tr></table>
+    <p class="note">Absent students and roll numbers as entered in the software when this sheet was printed. Check them in the room and correct by hand if needed.</p>
+    ${sig("Answer Sheet Coordinator", "Centre Superintendent")}`;
   });
 }
 

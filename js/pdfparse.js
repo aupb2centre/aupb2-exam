@@ -48,19 +48,25 @@ const textIn = (items, x0, x1) => items.filter((it) => it.x >= x0 - 2 && it.x < 
   .sort((a, b) => (Math.abs(b.y - a.y) > 3 ? b.y - a.y : a.x - b.x)).map((it) => norm(it.str)).join(" ").replace(/\s+/g, " ").trim();
 
 const parseDate = (s) => { const m = String(s).match(/(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})/); return m ? `${m[1].padStart(2, "0")}.${m[2].padStart(2, "0")}.${m[3]}` : ""; };
-const shiftOf = (t) => { const m = String(t).match(/(\d{1,2}):(\d{2})/); if (!m) return ""; return parseInt(m[1], 10) < 12 ? "M" : "E"; };
+// 10:00 / 10:00 AM → Morning;  14:00 / 2:00 PM / 2:00 → Evening (exams never start between 1 and 7 in the morning)
+const shiftOf = (t) => { const m = String(t).match(/(\d{1,2}):(\d{2})\s*([AaPp]\.?[Mm])?/); if (!m) return ""; let h = parseInt(m[1], 10);
+  if (m[3] && /p/i.test(m[3]) && h < 12) h += 12; if (h >= 1 && h < 8) h += 12; return h < 12 ? "M" : "E"; };
 
 // ---------------- Seating plan ----------------
 export function parseSeating(pages) {
   const out = { date: "", time: "", shift: "", centre: "", rows: [], warnings: [] };
+  const cur = { date: "", time: "", shift: "" };
   for (const items of pages) {
     // header block (usually page 1)
     const d = items.find((it) => /^Date\s*:?$/i.test(norm(it.str)));
-    if (d && !out.date) {
+    if (d) {
+      // a PDF can hold several days / shifts: each header block starts a new date and shift for the rows below it
       const right = items.filter((it) => Math.abs(it.y - d.y) < 3 && it.x > d.x + 20).sort((a, b) => a.x - b.x);
-      out.date = parseDate(right.map((r) => r.str).join(" "));
+      const dt = parseDate(right.map((r) => r.str).join(" "));
       const t = right.find((r) => /\d{1,2}:\d{2}/.test(r.str));
-      if (t) { out.time = norm(t.str); out.shift = shiftOf(t.str); }
+      if (dt) cur.date = dt;
+      if (t) { cur.time = norm(t.str); cur.shift = shiftOf(t.str); }
+      if (!out.date) { out.date = cur.date; out.time = cur.time; out.shift = cur.shift; }
     }
     const c = items.find((it) => /^Examination Center/i.test(norm(it.str)));
     if (c) {
@@ -89,6 +95,7 @@ export function parseSeating(pages) {
         enrolFrom: enr[0] ? norm(enr[0].str) : "", enrolTo: enr[1] ? norm(enr[1].str) : (enr[0] ? norm(enr[0].str) : ""),
         block: H.block ? textIn(it, H.block.x, H.floor ? H.floor.x : H.room.x).replace(/\s*-\s*/g, "-") : "",
         floor: H.floor ? textIn(it, H.floor.x, H.room.x) : "", roomRaw: room, room: roomKey(room), courses: pairs,
+        date: cur.date, shift: cur.shift,
       };
       if (!pairs.length) out.warnings.push(`Row ${r.sno}: course/students not readable ("${courseTxt}")`);
       out.rows.push(row);
@@ -98,13 +105,14 @@ export function parseSeating(pages) {
   out.lines = [];
   for (const r of out.rows) for (const c of r.courses)
     out.lines.push({ sno: r.sno, program: r.program, inst: r.inst, examType: r.examType, enrolFrom: r.enrolFrom, enrolTo: r.enrolTo,
-      block: r.block, floor: r.floor, room: r.room, course: c.code, students: c.n });
+      block: r.block, floor: r.floor, room: r.room, course: c.code, students: c.n, date: r.date, shift: r.shift });
   return out;
 }
 
 // ---------------- Invigilation duties ----------------
 export function parseInvigilation(pages) {
   const out = { date: "", shift: "", rows: [], warnings: [] };
+  const last = { date: "", shift: "" };
   for (const items of pages) {
     const hS = findHeader(items, "S.No");
     if (!hS) continue;
@@ -126,6 +134,9 @@ export function parseInvigilation(pages) {
         email: H.email ? textIn(it, H.email.x, H.att ? H.att.x : 9999).replace(/\s/g, "") : "",
       };
       row.room = roomKey(row.roomRaw); row.shift = shiftOf(row.time);
+      // every row has its own date and time (one PDF can cover several days, morning and evening)
+      if (!row.date) row.date = last.date; if (!row.shift) row.shift = last.shift;
+      last.date = row.date; last.shift = row.shift;
       if (!out.date && row.date) { out.date = row.date; out.shift = row.shift; }
       if (!row.code) out.warnings.push(`Row ${r.sno}: staff code not readable`);
       out.rows.push(row);

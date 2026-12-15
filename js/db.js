@@ -3,6 +3,20 @@ import { offlineDB } from "./offline.js";
 export const USER_DOMAIN = "aupb2.example.com";
 export const TABLES = ["app_settings", "profiles", "rooms", "staff", "courses", "students", "days", "allocations", "invigilations",
   "qp_entries", "boxes", "as_issues", "absentees", "receiving", "audit_log"];
+// the database refuses one save that holds the same key twice ("ON CONFLICT DO UPDATE command cannot affect row a second time"):
+// rows with the same key are merged first – later non-empty values fill in / replace earlier ones
+export function dedupe(table, rows) {
+  const k = KEYS[table]; if (!k) return rows;
+  const by = new Map(), out = [];
+  for (const r of rows) {
+    if (k.some((f) => r[f] === undefined || r[f] === null)) { out.push(r); continue; }
+    const key = JSON.stringify(k.map((f) => r[f]));
+    const prev = by.get(key);
+    if (!prev) { const x = { ...r }; by.set(key, x); out.push(x); }
+    else for (const [f, v] of Object.entries(r)) if (v !== undefined && v !== null && v !== "") prev[f] = v;
+  }
+  return out;
+}
 const KEYS = {
   app_settings: ["key"], profiles: ["id"], rooms: ["name"], staff: ["code"], courses: ["date", "shift", "code"],
   students: ["date", "shift", "enrollment"], days: ["date"], allocations: ["id"], invigilations: ["id"],
@@ -59,7 +73,7 @@ function supabaseDB(cfg) {
       return out;
     },
     async upsert(table, rows) {
-      rows = [].concat(rows); if (!rows.length) return [];
+      rows = dedupe(table, [].concat(rows)); if (!rows.length) return [];
       const out = [];
       for (let i = 0; i < rows.length; i += 500)
         out.push(...chk(await sb.from(table).upsert(rows.slice(i, i + 500), { onConflict: KEYS[table].join(",") }).select()));

@@ -146,16 +146,17 @@ function vSetup() {
   if (!A.date) return `<h2>Day Setup</h2>${needDay()}`;
   const mgr = isMgr();
   const pdfCards = A.pdf.map((p, i) => `<div class="card"><b>${esc(p.file)}</b> – ${p.type === "seat" ? "Seating plan" : p.type === "inv" ? "Invigilation duties" : "Not recognised"}
-     ${p.type ? ` · date <b>${esc(p.date || "?")}</b> · shift <b>${p.shift ? SHIFT_NAME[p.shift] : "?"}</b> · rows in PDF: ${p.total} · <b>for our rooms: ${p.ours.length}</b>${p.type === "seat" ? ` (${p.ours.reduce((a, x) => a + x.students, 0)} students)` : ""}` : ""}
+     ${p.type ? ` · ${(p.groups || []).length > 1 ? `<b>${p.groups.length} day-shifts</b>` : `date <b>${esc((p.groups[0] || p).date || "?")}</b> · shift <b>${(p.groups[0] || p).shift ? SHIFT_NAME[(p.groups[0] || p).shift] : "?"}</b>`} · rows in PDF: ${p.total} · <b>for our rooms: ${p.ours.length}</b>${p.type === "seat" ? ` (${p.ours.reduce((a, x) => a + x.students, 0)} students)` : ""}` : ""}
      ${p.warn.map((w) => `<div class="st warn">${esc(w)}</div>`).join("")}
      ${(p.extra || []).length ? `<div class="banner info" style="margin-top:8px">⚠ This PDF also has room(s) on ${esc([...new Set(p.extra.map((x) => x.floor))].join(" / "))} that are <b>not in your room list</b>:
        <div class="row" style="margin-top:6px">${p.extra.map((x) => `<label><input type="checkbox" class="xroom" value="${esc(x.room)}" ${mgr && !locked() ? "" : "disabled"}> <b>${esc(x.room)}</b>${x.students ? ` (${x.students} students)` : ""}</label>`).join("")}</div>
        ${mgr && !locked() ? `<div style="margin-top:6px"><button class="small" data-act="addextra">Add the ticked rooms to the room list…</button> <span class="help">Tick only rooms that belong to our centre.</span></div>` : ""}</div>` : ""}
-     ${p.type && p.ours.length ? `<div class="tw" style="max-height:240px;overflow:auto;margin-top:6px"><table class="t"><tr>${p.type === "seat" ? "<th>Room</th><th>Course</th><th>Program</th><th>Type</th><th>Enrolment from – to</th><th>Students</th>" : "<th>Room</th><th>Staff code</th><th>Name</th><th>Institute</th><th>Mobile</th>"}</tr>
-       ${p.ours.map((r) => p.type === "seat" ? `<tr><td>${esc(r.room)}</td><td>${esc(r.course)}</td><td>${esc(r.program)}</td><td>${esc(r.examType)}</td><td class="mono">${esc(r.enrolFrom)} – ${esc(r.enrolTo)}</td><td class="n">${r.students}</td></tr>`
-         : `<tr><td>${esc(r.room)}</td><td>${esc(r.code)}</td><td>${esc(r.name)}</td><td>${esc(r.inst)}</td><td>${esc(r.mobile)}</td></tr>`).join("")}</table></div>
-       <div class="row" style="margin-top:8px"><button data-act="pdfsave" data-i="${i}" ${dis(mgr)}>Save to ${esc(A.date)} – ${p.shift ? SHIFT_NAME[p.shift] : "?"}</button>
-       <span class="help">Replaces the ${p.type === "seat" ? "seating" : "invigilators"} of that shift.</span></div>` : ""}</div>`).join("");
+     ${(p.groups || []).length > 1 || ((p.groups || [])[0] && p.groups[0].date !== A.date) ? `<div class="banner info" style="margin-top:8px">This PDF is saved to its own dates and shifts: ${p.groups.map((g) => `<b>${esc(grpTxt(g))}</b> (${g.rows.length}${p.type === "seat" ? " rows" : " duties"})${(A.days || []).some((x) => x.date === g.date) ? "" : " – new exam day"}`).join(" · ")}</div>` : ""}
+     ${p.type && p.ours.length ? `<div class="tw" style="max-height:240px;overflow:auto;margin-top:6px"><table class="t"><tr><th>Date</th><th>Shift</th>${p.type === "seat" ? "<th>Room</th><th>Course</th><th>Program</th><th>Type</th><th>Enrolment from – to</th><th>Students</th>" : "<th>Room</th><th>Staff code</th><th>Name</th><th>Institute</th><th>Mobile</th>"}</tr>
+       ${(p.groups || []).flatMap((g) => g.rows.map((r) => ({ ...r, gd: g.date, gs: g.shift }))).map((r) => `<tr><td>${esc(r.gd)}</td><td>${r.gs ? SHIFT_NAME[r.gs] : "?"}</td>` + (p.type === "seat" ? `<td>${esc(r.room)}</td><td>${esc(r.course)}</td><td>${esc(r.program)}</td><td>${esc(r.examType)}</td><td class="mono">${esc(r.enrolFrom)} – ${esc(r.enrolTo)}</td><td class="n">${r.students}</td></tr>`
+         : `<td>${esc(r.room)}</td><td>${esc(r.code)}</td><td>${esc(r.name)}</td><td>${esc(r.inst)}</td><td>${esc(r.mobile)}</td></tr>`)).join("")}</table></div>
+       <div class="row" style="margin-top:8px"><button data-act="pdfsave" data-i="${i}" ${dis(mgr)}>${p.groups.length > 1 ? `Save all ${p.groups.length} day-shifts` : `Save to ${esc(grpTxt(p.groups[0]))}`}</button>
+       <span class="help">Replaces the ${p.type === "seat" ? "seating" : "invigilators"} of ${p.groups.length > 1 ? "each of these shifts" : "that shift"} (other shifts are not touched).</span></div>` : ""}</div>`).join("");
   const allocTable = (sh) => {
     const rows = A.d.allocations.filter((a) => a.shift === sh);
     return `<h3>${SHIFT_NAME[sh]} – seating (${rows.reduce((a, x) => a + (Number(x.students) || 0), 0)} students)</h3>
@@ -201,8 +202,18 @@ function refilter(p) {
   p.extra = Object.values(ex).sort((x, y) => x.room.localeCompare(y.room));
   p.warn = p.baseWarn.slice();
   if (!p.ours.length) p.warn.push(noRoomsMsg(p.all));
+  // one PDF can hold several dates and shifts (e.g. invigilation duties for a whole week): each goes to its own date + shift
+  const G = {};
+  for (const r of p.ours) { const d = r.date || p.date || A.date, sh = r.shift || p.shift || ""; const k = d + "|" + sh; (G[k] = G[k] || { date: d, shift: sh, rows: [] }).rows.push(r); }
+  p.groups = Object.values(G).sort((x, y) => dateKey(x.date).localeCompare(dateKey(y.date)) || SHIFTS.indexOf(x.shift) - SHIFTS.indexOf(y.shift));
+  if (p.groups.some((g) => !g.shift)) p.warn.push("The time (shift) could not be read for some rows – those rows cannot be saved.");
+  const lockedD = p.groups.filter((g) => isLockedDate(g.date)).map((g) => g.date);
+  if (lockedD.length) p.warn.push(`Locked day(s) ${[...new Set(lockedD)].join(", ")} will be skipped.`);
   return p;
 }
+const dateKey = (d) => { const m = String(d).match(/(\d{2})\.(\d{2})\.(\d{4})/); return m ? m[3] + m[2] + m[1] : String(d); };
+const isLockedDate = (d) => { const x = (A.days || []).find((y) => y.date === d); return !!(x && x.locked); };
+const grpTxt = (g) => `${g.date} ${g.shift ? SHIFT_NAME[g.shift] : "?"}`;
 async function readPDF(file) {
   const pdfjs = await import("./vendor/pdf.min.mjs");
   pdfjs.GlobalWorkerOptions.workerSrc = new URL("./vendor/pdf.worker.min.mjs", import.meta.url).href;
@@ -213,26 +224,37 @@ async function readPDF(file) {
   else if (/Invigilator/i.test(text)) { s = parseInvigilation(pages); type = "inv"; }
   else return { file: file.name, type: "", total: 0, ours: [], extra: [], warn: ["This PDF is not a seating plan or an invigilation duty list."] };
   const all = type === "seat" ? s.lines : s.rows;
-  const baseWarn = [...s.warnings]; if (s.date && s.date !== A.date) baseWarn.push(`This PDF is for ${s.date}, not ${A.date}.`);
+  const baseWarn = [...s.warnings];
   return refilter({ file: file.name, type, date: s.date, shift: s.shift, total: all.length, all, baseWarn });
 }
 async function savePDF(p) {
-  const sh = p.shift; if (!sh) throw new Error("Shift not found in the PDF.");
-  if (p.type === "seat") {
-    await db.remove("allocations", { date: A.date, shift: sh });
-    await db.insert("allocations", p.ours.map((r) => ({ date: A.date, shift: sh, room: r.room, course_code: r.course, program: r.program,
-      exam_type: r.examType, enrol_from: r.enrolFrom, enrol_to: r.enrolTo, students: r.students, source: "pdf" })));
-    await ensureDayRooms(sh, p.ours.map((r) => r.room));
-  } else {
-    await db.remove("invigilations", { date: A.date, shift: sh });
-    const slot = {};
-    await db.insert("invigilations", p.ours.map((r) => ({ date: A.date, shift: sh, room: r.room, slot: (slot[r.room] = (slot[r.room] || 0) + 1),
-      staff_code: r.code, staff_name: r.name })));
+  const groups = (p.groups || []).filter((g) => g.shift && g.rows.length);
+  if (!groups.length) throw new Error("Shift not found in the PDF.");
+  const done = [], skipped = [];
+  for (const g of groups) {
+    if (isLockedDate(g.date)) { skipped.push(grpTxt(g)); continue; }
+    // a date that is not yet an exam day in the software is added (rooms automatic)
+    if (!(A.days || []).some((x) => x.date === g.date)) { await db.upsert("days", [{ date: g.date, rooms: [] }]); A.days = await db.select("days"); }
+    const sh = g.shift;
+    if (p.type === "seat") {
+      await db.remove("allocations", { date: g.date, shift: sh });
+      await db.insert("allocations", g.rows.map((r) => ({ date: g.date, shift: sh, room: r.room, course_code: r.course, program: r.program,
+        exam_type: r.examType, enrol_from: r.enrolFrom, enrol_to: r.enrolTo, students: r.students, source: "pdf" })));
+      if (g.date === A.date) await ensureDayRooms(sh, g.rows.map((r) => r.room));
+    } else {
+      await db.remove("invigilations", { date: g.date, shift: sh });
+      const slot = {};
+      await db.insert("invigilations", g.rows.map((r) => ({ date: g.date, shift: sh, room: r.room, slot: (slot[r.room] = (slot[r.room] || 0) + 1),
+        staff_code: r.code, staff_name: r.name })));
+    }
+    done.push(grpTxt(g));
+  }
+  if (p.type === "inv") {
     const known = new Set(A.staff.map((s) => s.code));
-    const add = p.ours.filter((r) => r.code && !known.has(r.code)).map((r) => ({ code: r.code, name: r.name, department: r.inst, mobile: r.mobile, email: r.email, source: "pdf" }));
+    const add = p.ours.filter((r) => r.code && !known.has(r.code) && (known.add(r.code), true)).map((r) => ({ code: r.code, name: r.name, department: r.inst, mobile: r.mobile, email: r.email, source: "pdf" }));
     if (add.length) { await db.upsert("staff", add); A.staff = await db.select("staff", {}, "name"); toast(`${add.length} new invigilator(s) added to the staff list.`); }
   }
-  toast("Saved.");
+  toast(`Saved: ${done.join(", ")}${skipped.length ? ` – skipped (locked): ${skipped.join(", ")}` : ""}.`);
 }
 // rooms per shift are stored only when someone ticked/unticked them; otherwise they come from the seating plan
 function dayRoomsObj() { const R0 = A.day && A.day.rooms; return R0 && !Array.isArray(R0) ? { ...R0 } : Array.isArray(R0) && R0.length ? { M: R0.slice(), E: R0.slice() } : {}; }

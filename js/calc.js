@@ -122,6 +122,8 @@ export function buildDay(d) {
       if (reU.length) r.reuseList.push({ iv: reU, to: room, sh, kind: "ufm" });
       if (reR.length) r.reuseList.push({ iv: reR, to: room, sh, kind: "replacement" });
       r.lists.blankAll = r.lists.blank;
+      // every sheet handed out in this room as replacement / new sheet to a UFM student (also returned blanks given again) – for the invigilator record
+      r.lists.replacementGiven = r.lists.replacement; r.lists.ufmGiven = r.lists.ufm;
       r.lists.blank = withIv(r.lists.blank, subtractIv(r.lists.blank.intervals, r.reused.intervals));
       r.lists.ufm = withIv(r.lists.ufm, subtractIv(r.lists.ufm.intervals, reU));
       r.lists.replacement = withIv(r.lists.replacement, subtractIv(r.lists.replacement.intervals, reR));

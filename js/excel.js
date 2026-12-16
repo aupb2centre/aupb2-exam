@@ -3,8 +3,10 @@ import { SHIFTS, SHIFT_TIME, inRange, locateStudent } from "./calc.js";   // inR
 
 const TEMPLATE = "AUPB2_Day_Workbook.xlsx";
 const NROOM = 15, NQP = 50;
-const QP0 = { M: 7, E: 63 }, AS0 = { M: 3, E: 21 }, INV0 = { M: 6, E: 68 };
-const RCVP0 = { M: 6, E: 81 }, RCVS0 = { M: 58, E: 133 }, NPAIR = 50, NSPLIT = 20;
+// row positions in the template (from build_day.py: NSLOT 6 invigilators per room; receiving 80 room × course + 40 extra programme rows per shift)
+const NSLOT = 6;
+const QP0 = { M: 7, E: 63 }, AS0 = { M: 3, E: 21 }, INV0 = { M: 6, E: 98 };
+const RCVP0 = { M: 6, E: 131 }, RCVS0 = { M: 88, E: 213 }, NPAIR = 80, NSPLIT = 40;
 const colName = (n) => { let s = ""; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
 const colNum = (s) => s.split("").reduce((a, c) => a * 26 + c.charCodeAt(0) - 64, 0);
 const ROOMCOL = (k) => colName(8 + k);   // H..V
@@ -91,11 +93,12 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
   const get = async (name) => (sheets[name] = sheets[name] || (await zip.file(P[name]).async("string")));
   const E = {}; const ed = (name) => (E[name] = E[name] || new Map());
   const warn = [];
+  const SN = { M: "Morning", E: "Evening" };
   const m = c.m, S = m.shifts;
   // each shift has its own rooms: QP row 3 = Morning, row 4 = Evening
   const RROW = { M: 3, E: 4 };
   const roomsOf = Object.fromEntries(SHIFTS.map((sh) => [sh, S[sh].rooms.slice(0, NROOM)]));
-  for (const sh of SHIFTS) if (S[sh].rooms.length > NROOM) warn.push(`${sh}: only the first ${NROOM} rooms fit in the workbook.`);
+  for (const sh of SHIFTS) if (S[sh].rooms.length > NROOM) warn.push(`${SN[sh]}: only the first ${NROOM} rooms fit in the workbook.`);
 
   // ---- clear all yellow input cells first
   const clr = (name, cols, r1, r2) => { for (let r = r1; r <= r2; r++) for (const col of cols) ed(name).set(col + r, null); };
@@ -104,7 +107,7 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
   for (const sh of SHIFTS) {
     clr("QP", qpCols, QP0[sh], QP0[sh] + NQP - 1);
     clr("AS", ["G", "H", "K", "R", "U", "X", "AB"], AS0[sh], AS0[sh] + NROOM - 1);
-    clr("INV", ["H"], INV0[sh], INV0[sh] + NROOM * 4 - 1);
+    clr("INV", ["H"], INV0[sh], INV0[sh] + NROOM * NSLOT - 1);
     clr("RCV", ["D", "I", "P"], RCVP0[sh], RCVP0[sh] + NPAIR - 1);
     clr("RCV", ["A", "B", "D", "E", "I", "P"], RCVS0[sh], RCVS0[sh] + NSPLIT - 1);
   }
@@ -134,7 +137,7 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
   ed("QP").set("C3", c.date);
   for (const sh of SHIFTS) roomsOf[sh].forEach((r, k) => ed("QP").set(ROOMCOL(k) + RROW[sh], r));
   for (const sh of SHIFTS) {
-    if (S[sh].qp.length > NQP) warn.push(`${sh}: only ${NQP} courses fit on the QP sheet.`);
+    if (S[sh].qp.length > NQP) warn.push(`${SN[sh]}: only ${NQP} courses fit on the QP sheet.`);
     S[sh].qp.slice(0, NQP).forEach((q, i) => { const r = QP0[sh] + i; const Q = ed("QP");
       Q.set("D" + r, q.code); Q.set("G" + r, q.atCentre);
       roomsOf[sh].forEach((rm, k) => Q.set(ROOMCOL(k) + r, q.rooms[rm] ? q.rooms[rm] : null));
@@ -150,8 +153,8 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
   // ---- INV
   for (const sh of SHIFTS) roomsOf[sh].forEach((rm, k) => {
     const list = S[sh].inv[rm] || [];
-    if (list.length > 4) warn.push(`${sh} ${rm}: ${list.length} invigilators – only 4 fit per room in the workbook.`);
-    list.slice(0, 4).forEach((x, s) => ed("INV").set("H" + (INV0[sh] + 4 * k + s), x.staff ? x.staff.name : x.staff_name || null));
+    if (list.length > NSLOT) warn.push(`${SN[sh]} ${rm}: ${list.length} invigilators – only ${NSLOT} fit per room in the workbook; ${list.slice(NSLOT).map((x) => x.staff ? x.staff.name : x.staff_name).join(", ")} not written (the software keeps all).`);
+    list.slice(0, NSLOT).forEach((x, s) => ed("INV").set("H" + (INV0[sh] + NSLOT * k + s), x.staff ? x.staff.name : x.staff_name || null));
   });
   // ---- program names → datesheet names
   const progMap = {};
@@ -177,7 +180,8 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
         R.set("A" + rr, rm); R.set("B" + rr, q.code); R.set("D" + rr, dsProg(sh, rm, q.code, g.program)); R.set("E" + rr, g.total);
         R.set("I" + rr, g.typed); R.set("P" + rr, typ(g)); });
     }));
-    if (p > NPAIR || s > NSPLIT) warn.push(`${sh}: receiving has more rows than the workbook holds.`);
+    if (p > NPAIR) warn.push(`${SN[sh]}: answer-sheet receiving needs ${p} room × course rows – the workbook holds ${NPAIR}; the rest are not written (the software keeps all).`);
+    if (s > NSPLIT) warn.push(`${SN[sh]}: answer-sheet receiving needs ${s} extra programme rows – the workbook holds ${NSPLIT}; the rest are not written (the software keeps all).`);
   }
 
   // ---- apply edits
@@ -269,8 +273,8 @@ export async function readDayWorkbook(file, c, students) {
       const e = { shift: sh, room: rm, series_from: numv(val("AS", "G" + r)), series_to: numv(val("AS", "H" + r)), separate: str(val("AS", "K" + r)) || null,
         blank: str(val("AS", "R" + r)) || null, damaged: str(val("AS", "U" + r)) || null, replacement: str(val("AS", "X" + r)) || null, ufm: str(val("AS", "AB" + r)) || null };
       if (Object.entries(e).some(([key, x]) => !["shift", "room"].includes(key) && x !== null)) out.as.push(e);
-      for (let s = 0; s < 4; s++) {
-        const name = str(val("INV", "H" + (INV0[sh] + 4 * k + s))); if (!name) continue;
+      for (let s = 0; s < NSLOT; s++) {
+        const name = str(val("INV", "H" + (INV0[sh] + NSLOT * k + s))); if (!name) continue;
         const st = c.staff.find((x) => x.name === name);
         out.inv.push({ shift: sh, room: rm, slot: s + 1, staff_code: st ? st.code : staffWB[name] || "", staff_name: name });
       }

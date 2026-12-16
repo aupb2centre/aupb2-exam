@@ -89,13 +89,17 @@ export function invigilatorRecord(c) {
       const list = S.inv[room].length ? S.inv[room] : [{ staff_code: "", staff_name: "" }];
       const a = S.as.find((x) => x.room === room) || {};
       const iss = (a.totalIssued || 0) + ((a.lists && a.lists.replacement.count) || 0) + ((a.lists && a.lists.ufm.count) || 0);
-      const ser = a.from ? `${a.from} – ${a.to}` : "";
+      // the series, and every sheet issued outside it: loose (separate) sheets, replacements and new sheets given to UFM students
+      const L = a.lists || {};
+      const ser = [a.from ? `${a.from} – ${a.to}` : "", L.separate && L.separate.count ? `Loose: ${listTxt(L.separate)}` : "",
+        (L.replacementGiven || L.replacement || {}).count ? `Replacement: ${listTxt(L.replacementGiven || L.replacement)}` : "",
+        (L.ufmGiven || L.ufm || {}).count ? `UFM new sheet: ${listTxt(L.ufmGiven || L.ufm)}` : ""].filter(Boolean).join("<br>");
       const floor = (c.rooms.find((r) => r.name === room) || {}).floor || "";
       return list.map((x, i) => `<tr>${td(++n)}${i === 0 ? `<td class="c" rowspan="${list.length}">${c.date}</td><td class="c" rowspan="${list.length}">${SHIFT_TIME[sh]}</td><td class="c" rowspan="${list.length}">${esc(c.s.block)}</td><td class="c" rowspan="${list.length}">${esc(floor)}</td><td class="c" rowspan="${list.length}"><b>${esc(room)}</b></td>` : ""}
-        ${td(x.staff_code)}${td(x.staff ? x.staff.name : x.staff_name, "")}${td(x.staff ? x.staff.department : "", "")}${i === 0 ? `<td class="c" rowspan="${list.length}">${iss || ""}</td><td class="c" rowspan="${list.length}">${esc(ser)}</td><td rowspan="${list.length}"></td>` : ""}<td></td></tr>`).join("");
+        ${td(x.staff_code)}${td(x.staff ? x.staff.name : x.staff_name, "")}${td(x.staff ? x.staff.department : "", "")}${i === 0 ? `<td class="c" rowspan="${list.length}">${iss || ""}</td><td class="c ser" rowspan="${list.length}">${ser}</td><td rowspan="${list.length}"></td>` : ""}<td></td></tr>`).join("");
     }).join("");
     return `${sheet(c.s, `Exam Centre: ${esc(c.s.centreName)} &nbsp; Invigilator Record &nbsp; Date: ${c.date}`)}<div class="meta">Examination:- ${esc(c.s.examName)} – ${SHIFT_NAME[sh]}</div>
-    <table class="tall"><tr>${["S.No", "Date.", "Time.", "Block", "Floor", "Room No.", "Staff Code.", "Invigilator Name.", "Department", "No. of Answersheets Issued", "OMR sheet serial number (1st and last)", "Seating plan", "Signatures"].map(th).join("")}</tr>${body}</table>
+    <table class="tall"><tr>${["S.No", "Date.", "Time.", "Block", "Floor", "Room No.", "Staff Code.", "Invigilator Name.", "Department", "No. of Answersheets Issued", "OMR sheet serial numbers (1st and last; loose sheets)", "Seating plan", "Signatures"].map(th).join("")}</tr>${body}</table>
     ${sig("Centre Superintendent")}`;
   });
 }

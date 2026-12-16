@@ -71,6 +71,9 @@ input:disabled, select:disabled { background:#F3F4F6; border-color:var(--line); 
 .rep .pb { page-break-before:always; break-before:page; }
 .rep .note { font-size:9pt; margin-top:6pt; }
 .rep .tall td { height:24pt; }
+.rep thead { display:table-header-group; } .rep tr { break-inside:avoid; page-break-inside:avoid; }
+.rep tr.ttl th { border:none; background:none; padding:0 0 5pt; font-weight:normal; }
+.rep td.ser { font-size:8.5pt; word-break:break-word; }
 .rep td.rolls { font-size:8pt; text-align:left; max-width:55mm; word-break:break-word; }
 
 @media print {

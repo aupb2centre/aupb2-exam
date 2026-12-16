@@ -476,7 +476,24 @@ function openReport(html, landscape = true) {
   m.innerHTML = `<div class="box"><div class="row noprint" style="margin-bottom:10px"><button data-act="doprint">Print</button><button class="sec" data-act="closerep">Close</button>
     <span class="help">Tip: choose “Save as PDF” as printer to keep a PDF copy.</span></div>
     <div class="preview"><div class="page rep" style="width:${landscape ? "277mm" : "190mm"}">${html}</div></div></div>`;
+  repeatTitles(m.querySelector(".rep"));
   document.body.appendChild(m);
+}
+// long reports: the column headings – and the title lines right above the table (university, sheet name, date, shift) –
+// go into the table header, which the browser prints again at the top of every page
+function repeatTitles(root) {
+  root.querySelectorAll("table").forEach((t) => {
+    if (t.tHead) return;
+    const head = [];
+    for (const r of t.rows) { if (r.cells.length && [...r.cells].every((c) => c.tagName === "TH")) head.push(r); else break; }
+    if (!head.length) return;
+    const titles = []; let p = t.previousElementSibling;
+    while (p && (/^H[1-4]$/.test(p.tagName) || p.classList.contains("meta"))) { titles.unshift(p); p = p.previousElementSibling; }
+    const cols = [...head[0].cells].reduce((a, c) => a + (c.colSpan || 1), 0);
+    const th = t.createTHead();
+    if (titles.length) { const tr = th.insertRow(); tr.className = "ttl"; const cell = document.createElement("th"); cell.colSpan = cols; titles.forEach((x) => cell.appendChild(x)); tr.appendChild(cell); }
+    head.forEach((r) => th.appendChild(r));
+  });
 }
 
 // ---------------------------------------------------------------- summary (all days)

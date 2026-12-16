@@ -278,31 +278,43 @@ export function sumDuties(A) {
 
 // course code → programme → Regular / Back: answer sheets received, all rooms added together
 export function courseWise(c) {
+  // course → programme → Regular / Back → room (one line per room; programme and Regular / Back merged over their rooms)
   return shifts(c.m, (sh, S) => {
     const by = {};
     for (const r of S.recv) {
-      const C = by[r.course] = by[r.course] || { course: r.course, name: (S.qp.find((q) => q.code === r.course) || {}).name || "", rows: {} };
+      const C = by[r.course] = by[r.course] || { course: r.course, name: (S.qp.find((q) => q.code === r.course) || {}).name || "", groups: {} };
       const k = r.program + "|" + r.type;
-      const x = C.rows[k] = C.rows[k] || { program: r.program, type: r.type, rooms: new Set(), total: 0, absent: 0, present: 0, umc: 0, received: 0, extra: 0, missing: false };
-      x.rooms.add(r.room); for (const f of ["total", "absent", "present", "umc", "extra"]) x[f] += r[f] || 0;
-      if (r.received === null || r.received === undefined) x.missing = true; else x.received += r.received;
+      (C.groups[k] = C.groups[k] || { program: r.program, type: r.type, rooms: [] }).rooms.push(r);
     }
     const F = ["total", "absent", "present", "umc", "received", "extra"];
-    const rec = (x) => `${x.received}${x.extra ? ` (incl. ${x.extra} UFM)` : ""}${x.missing ? " *" : ""}`;
+    const tot = (rows) => Object.fromEntries(F.map((f) => [f, sum(rows.map((x) => x[f] || 0))]));
+    const rec = (x) => `${x.received}${x.extra ? ` (incl. ${x.extra} UFM)` : ""}`;
+    const nums = (x) => `${td(x.total)}${td(x.absent)}${td(x.present)}${td(x.umc)}${td(rec(x))}`;
+    const order = S.rooms;
     let n = 0, body = "";
-    const courses = Object.values(by).sort((a, b) => a.course.localeCompare(b.course));
-    for (const C of courses) {
-      const rows = Object.values(C.rows).sort((a, b) => a.program.localeCompare(b.program) || b.type.localeCompare(a.type));
-      rows.forEach((x, i) => { body += `<tr>${i === 0 ? `<td class="c" rowspan="${rows.length + 1}">${++n}</td><td class="c" rowspan="${rows.length + 1}"><b>${esc(C.course)}</b></td><td rowspan="${rows.length + 1}">${esc(C.name)}</td>` : ""}
-        ${td(x.program, "")}${td(x.type)}${td([...x.rooms].join(", "), "")}${td(x.total)}${td(x.absent)}${td(x.present)}${td(x.umc)}${td(rec(x))}</tr>`; });
-      const t = Object.fromEntries(F.map((f) => [f, sum(rows.map((x) => x[f]))])); t.missing = rows.some((x) => x.missing);
-      body += `<tr class="tot"><td colspan="3">Total ${esc(C.course)}</td>${td(t.total)}${td(t.absent)}${td(t.present)}${td(t.umc)}${td(rec(t))}</tr>`;
+    for (const C of Object.values(by).sort((a, b) => a.course.localeCompare(b.course))) {
+      const groups = Object.values(C.groups).sort((a, b) => a.program.localeCompare(b.program) || b.type.localeCompare(a.type));
+      groups.forEach((g) => g.rooms.sort((a, b) => (order.indexOf(a.room) + 1 || 999) - (order.indexOf(b.room) + 1 || 999) || a.room.localeCompare(b.room)));
+      const gLines = (g) => g.rooms.length + (g.rooms.length > 1 ? 1 : 0);          // rooms + subtotal line
+      const progs = {}; groups.forEach((g) => (progs[g.program] = (progs[g.program] || 0) + gLines(g)));
+      const cLines = groups.reduce((a, g) => a + gLines(g), 0) + 1;                   // + course total
+      let firstC = true, lastProg = null;
+      for (const g of groups) {
+        g.rooms.forEach((r, i) => {
+          body += `<tr>${firstC ? `<td class="c" rowspan="${cLines}">${++n}</td><td class="c" rowspan="${cLines}"><b>${esc(C.course)}</b></td><td rowspan="${cLines}">${esc(C.name)}</td>` : ""}`
+            + `${g.program !== lastProg ? `<td rowspan="${progs[g.program]}">${esc(g.program)}</td>` : ""}${i === 0 ? `<td class="c" rowspan="${gLines(g)}">${esc(g.type)}</td>` : ""}`
+            + `<td class="c">${esc(r.room)}</td>${nums(r)}</tr>`;
+          firstC = false; lastProg = g.program;
+        });
+        if (g.rooms.length > 1) body += `<tr class="sub"><td class="c"><i>Subtotal</i></td>${nums(tot(g.rooms))}</tr>`;
+      }
+      body += `<tr class="tot"><td colspan="3">Total ${esc(C.course)}</td>${nums(tot(groups.flatMap((g) => g.rooms)))}</tr>`;
     }
-    const all = S.recv; const ex = sum(all.map((r) => r.extra || 0));
+    const all = S.recv; const T = tot(all);
     return `${sheet(c.s, `Course-wise Answer Sheets Received – Centre: ${esc(c.s.centreName)} – ${c.date} – ${SHIFT_NAME[sh]} (${SHIFT_TIME[sh]})`)}
-    <table><tr>${["S. No.", "Course Code", "Course Name", "Programme", "Regular / Back", "Rooms", "Total Students", "Absent", "Present", "UMC", "Answer Sheets Received"].map(th).join("")}</tr>${body}
-    <tr class="tot"><td colspan="6">Grand Total</td>${td(sum(all.map((r) => r.total)))}${td(sum(all.map((r) => r.absent)))}${td(sum(all.map((r) => r.present)))}${td(sum(all.map((r) => r.umc)))}${td(sum(all.map((r) => r.received || 0)) + (ex ? ` (incl. ${ex} UFM)` : ""))}</tr></table>
-    <p class="note">${ex ? "“incl. n UFM” = the count includes extra sheets given to UFM students against the seized sheets. " : ""}* = received count not yet entered for some room.</p>
+    <table><tr>${["S. No.", "Course Code", "Course Name", "Programme", "Regular / Back", "Room", "Total Students", "Absent", "Present", "UMC", "Answer Sheets Received"].map(th).join("")}</tr>${body}
+    <tr class="tot"><td colspan="6">Grand Total</td>${nums(T)}</tr></table>
+    ${T.extra ? `<p class="note">“incl. n UFM” = the count includes extra sheets given to UFM students against the seized sheets.</p>` : ""}
     ${sig("Answer Sheet Coordinator", "Centre Superintendent")}`;
   });
 }

@@ -66,7 +66,10 @@ function supabaseDB(cfg) {
       const out = []; const page = 1000;
       for (let from = 0; ; from += page) {
         let q = applyMatch(sb.from(table).select("*"), match);
-        if (order) for (const o of [].concat(order)) q = q.order(o);
+        // a fixed, complete order is needed when reading in pages of 1000 – without it the database may return
+        // some rows twice and skip others (e.g. students of a day with 2000 candidates)
+        const ord = [...new Set([...(order ? [].concat(order) : []), ...(KEYS[table] || [])])];
+        for (const o of ord) q = q.order(o);
         const rows = chk(await q.range(from, from + page - 1));
         out.push(...rows); if (rows.length < page) break;
       }

@@ -14,6 +14,31 @@ export function inRange(e, from, to) {
   if (e.length === from.length && e.length === to.length) return e >= from && e <= to;
   return e === from || e === to;
 }
+// programme names differ between the datesheet ("B.Tech Computer Science & Engineering (Artificial Intelligence …)")
+// and the seating plan ("B.Tech CSE (AI & ML)"): words and initials in common
+const STOP = new Set(["and", "of", "with", "in", "the", "for", "hons", "honours", "h"]);
+const words = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter((w) => w && !STOP.has(w));
+export function progScore(dsProg, seatProg) {
+  const w = words(dsProg), have = new Set(w);
+  for (let n = 2; n <= 5; n++) for (let i = 0; i + n <= w.length; i++) have.add(w.slice(i, i + n).map((x) => x[0]).join(""));   // initials: cse, ai, ml, hgmm …
+  const sw = words(seatProg); if (!sw.length) return 0;
+  return sw.filter((x) => have.has(x)).length / sw.length;
+}
+const isBack = (t) => /back|auto|re-?appear|supp/i.test(String(t || ""));
+// the seating-plan row of a student: enrollment inside the row's range, same course as the datesheet,
+// Regular / Back as in the datesheet (ExamType "Auto" = back paper), then the closest programme name.
+// st = the student's datesheet row (or null). Returns { row, sure } or null.
+export function matchSeating(enrollment, allocs, st) {
+  // the datesheet's course decides; if none of our rooms seats that course, the student is not in our seating plan
+  const cand = st && st.course_code ? allocs.filter((a) => a.course_code === st.course_code) : allocs;
+  if (!cand.length) return null;
+  const inR = cand.filter((a) => inRange(enrollment, a.enrol_from, a.enrol_to));
+  let pool = inR.length ? inR : st ? cand : [];
+  if (!pool.length) return null;
+  if (st && st.status) { const want = isBack(st.status); const t = pool.filter((a) => isBack(a.exam_type) === want); if (t.length) pool = t; }
+  if (pool.length > 1 && st && st.program) pool = pool.slice().sort((x, y) => progScore(st.program, y.program) - progScore(st.program, x.program));
+  return { row: pool[0], sure: inR.length > 0 && new Set(pool.map((a) => a.room + "|" + a.program)).size === 1 };
+}
 export function locateStudent(enrollment, course, allocs) {
   const hits = allocs.filter((a) => (!course || a.course_code === course) && inRange(enrollment, a.enrol_from, a.enrol_to));
   return hits.length === 1 ? hits[0] : hits[0] || null;

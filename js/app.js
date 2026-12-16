@@ -1,6 +1,6 @@
 // AUPB2 Exam Centre – main application
 import { createDB, niceError } from "./db.js";
-import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent, inRange, subtractIv } from "./calc.js";
+import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent, matchSeating, inRange, subtractIv } from "./calc.js";
 import { parseList, seriesTo, boxOf } from "./serials.js";
 import { pdfPages, parseSeating, parseInvigilation, filterOurs, roomKey, floorKey } from "./pdfparse.js";
 import * as R from "./reports.js";
@@ -358,41 +358,56 @@ function vAbs() {
   const ok = canAS() && !locked();
   const rows = A.d.absentees.slice().sort((a, b) => a.shift.localeCompare(b.shift) || a.id - b.id);
   const f = A.absForm || { shift: "M", type: "Absent" };
-  const progs = [...new Set(A.d.allocations.filter((a) => a.shift === f.shift && a.room === f.room && a.course_code === f.course).map((a) => a.program))];
-  return `<h2>Absentees & UFM – ${esc(A.date)}</h2><p class="sub">Type the enrollment number – course, room and program are found from the seating plan (name from the datesheet, if imported). Absent and UMC counts go to Answer Sheet Receiving, and the serials go to <b>Answer Sheets</b> automatically – Absent: blank sheet returned; UFM: the seized sheet and the new sheet given against it – no need to type them twice.</p>${lockBanner()}
+  // suggestions (every field can still be typed freely): seating-plan programmes of the course, courses of the shift, all rooms
+  const seatOf = (sh) => A.d.allocations.filter((a) => a.shift === sh);
+  const progList = (sh, course) => [...new Set(seatOf(sh).filter((a) => !course || a.course_code === course).map((a) => a.program).filter(Boolean))];
+  const roomList = (sh, cur) => [...new Set(A.model.shifts[sh].rooms.concat(A.rooms.map((r) => r.name), cur ? [cur] : []))];
+  const dl = (id, list) => `<datalist id="${id}">${list.map((x) => `<option value="${esc(x)}">`).join("")}</datalist>`;
+  return `<h2>Absentees & UFM – ${esc(A.date)}</h2><p class="sub">Type the enrollment number – the student is looked up first in the datesheet (name, course, programme, Regular / Back – ExamType “Auto” = back paper), then the matching seating-plan row gives room and programme (as written in the seating plan). Every box can be changed, also later in the list. Absent and UMC counts go to Answer Sheet Receiving, and the serials go to <b>Answer Sheets</b> automatically – Absent: blank sheet returned; UFM: the seized sheet and the new sheet given against it – no need to type them twice.</p>${lockBanner()}
     ${ok ? `<div class="card"><form data-form="abs"><div class="row">
       <button type="submit" style="display:none"></button><label>Shift <select name="shift" data-act="absf">${SHIFTS.map((s) => `<option value="${s}" ${f.shift === s ? "selected" : ""}>${SHIFT_NAME[s]}</option>`).join("")}</select></label>
       <label>Type <select name="type">${["Absent", "UFM"].map((t) => `<option ${f.type === t ? "selected" : ""}>${t}</option>`).join("")}</select></label>
       <label>Enrollment no. <input name="enrollment" value="${esc(f.enrollment || "")}" data-act="absenrol" style="min-width:170px" required ${f.looked ? "" : "autofocus"}></label>
       <button type="button" class="sec" data-act="abslookup">Look up</button></div>
       ${f.looked ? `<div class="row" style="margin-top:8px">
-        <span>${f.student ? `<b>${esc(f.student.name)}</b> · ${esc(f.student.course_code)} · ${esc(f.student.program)}`
-          : f.room0 ? `<span class="st ok">Found in the seating plan: ${esc(f.course)} · ${esc(f.room0)} · ${esc(f.program)}</span>${A.dsDates.length ? "" : ' <span class="help">(no datesheet imported – type the name if you want it on the reports)</span>'}`
-          : '<span class="st warn">Not found in the seating plan' + (A.dsDates.length ? " or the datesheet" : "") + ' for this shift – check the number, or fill course and room yourself.</span>'}</span></div>
+        <span>${f.student ? `<span class="st ok">Datesheet:</span> <b>${esc(f.student.name)}</b> · ${esc(f.student.course_code)} · ${esc(f.student.program)}${/auto|back/i.test(f.student.status || "") ? " · <b>Back paper</b>" : ""}` : A.dsDates.length ? '<span class="st warn">Not in the datesheet for this shift</span>' : '<span class="help">(no datesheet imported – type the name if you want it on the reports)</span>'}
+          ${f.room0 ? ` &nbsp;→&nbsp; <span class="st ${f.sure ? "ok" : "warn"}">Seating plan: ${esc(f.room0)} · ${esc(f.program)} · ${esc(f.seatType)}</span>${f.sure ? "" : ' <span class="help">– several rows could fit or the number is outside the printed ranges: check room and programme</span>'}`
+          : ' &nbsp;<span class="st warn">Not found in the seating plan for this shift – fill course, room and programme yourself.</span>'}
+          <span class="help" style="display:block">All boxes below can be changed. Room and programme must be as in the seating plan (pick from the list) to be counted in Answer Sheet Receiving.</span></span></div>
         <div class="row" style="margin-top:8px">
         <label>Student name <input name="student_name" value="${esc(f.student ? f.student.name : f.student_name || "")}"></label>
-        <label>Course <input name="course" value="${esc(f.course || "")}" required></label>
-        <label>Room <select name="room">${A.model.shifts[f.shift].rooms.concat(A.model.shifts[f.shift].rooms.includes(f.room) || !f.room ? [] : [f.room]).map((r) => `<option ${r === f.room ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></label>
-        <label>Program <select name="program">${(progs.length ? progs : [f.program || ""]).map((p) => `<option ${p === f.program ? "selected" : ""}>${esc(p)}</option>`).join("")}</select></label>
+        <label>Course <input name="course" list="abs-courses" value="${esc(f.course || "")}" required></label>
+        <label>Room <select name="room">${roomList(f.shift, f.room).map((r) => `<option ${r === f.room ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></label>
+        <label>Program <input name="program" list="abs-progs" value="${esc(f.program || "")}" style="min-width:240px" title="Pick the programme as written in the seating plan (list), or type it"></label>
+        ${dl("abs-courses", [...new Set(seatOf(f.shift).map((a) => a.course_code))])}${dl("abs-progs", progList(f.shift, f.course).concat(f.student && f.student.program ? [f.student.program] : []))}
         <label title="Absent: serial of the blank answer sheet returned. UFM: serial of the student's answer sheet that was seized.">OMR serial <span class="help">(Absent: blank sheet returned · UFM: sheet seized)</span> <input name="omr_serial" value="${esc(f.omr_serial || "")}" placeholder="optional"></label>
         <label title="UFM only: serial of the new answer sheet given to the student against the seized one. It is added to the room's issued sheets on the Answer Sheets page.">New sheet given <span class="help">(UFM only)</span> <input name="new_serial" value="${esc(f.new_serial || "")}" placeholder="UFM only"></label>
         <label>Remarks <input name="remarks" value="${esc(f.remarks || "")}"></label>
         <button type="submit">Add</button></div>` : ""}</form></div>` : ""}
     <div class="tw"><table class="t"><tr><th>Shift</th><th>Type</th><th>Enrollment</th><th>Name</th><th>Course</th><th>Program</th><th>Room</th><th>OMR serial <span class="help">(blank returned / UFM seized)</span></th><th>New sheet given <span class="help">(UFM)</span></th><th>Remarks</th><th></th></tr>
-    ${rows.map((a) => `<tr><td>${SHIFT_NAME[a.shift]}</td><td>${esc(a.type)}</td><td class="mono">${esc(a.enrollment)}</td><td>${esc(a.student_name)}</td><td>${esc(a.course_code)}</td>
-      <td>${esc(a.program)}</td><td>${esc(a.room)}${A.model.shifts[a.shift].absUnmatched.some((x) => x.id === a.id) ? ' <span class="st bad" title="room / course / programme do not match any seating-plan row – not counted in receiving">no seating row</span>' : ""}</td><td>${esc(a.omr_serial)}</td><td>${esc(a.new_serial)}</td><td>${esc(a.remarks)}</td>
-      <td><button class="small sec" data-act="delrow" data-t="absentees" data-id="${a.id}" ${dis(canAS())}>✕</button></td></tr>`).join("")}
-    </table></div><p class="help">Absent: ${rows.filter((r) => r.type === "Absent").length} · UFM: ${rows.filter((r) => r.type === "UFM").length}</p>`;
+    ${SHIFTS.map((sh) => dl("abs-progs-" + sh, progList(sh)) + dl("abs-courses-" + sh, [...new Set(seatOf(sh).map((x) => x.course_code))])).join("")}
+    ${rows.map((a) => { const E = (fld, w, extra = "") => `<input data-t="absentees" data-id="${a.id}" data-f="${fld}" value="${esc(a[fld] || "")}" style="width:${w}" ${extra} ${dis(ok)}>`;
+      const bad = A.model.shifts[a.shift].absUnmatched.some((x) => x.id === a.id);
+      return `<tr${bad ? ' style="background:#FFF4E5"' : ""}><td><select style="min-width:96px" data-t="absentees" data-id="${a.id}" data-f="shift" ${dis(ok)}>${SHIFTS.map((s) => `<option value="${s}" ${a.shift === s ? "selected" : ""}>${SHIFT_NAME[s]}</option>`).join("")}</select></td>
+      <td><select style="min-width:84px" data-t="absentees" data-id="${a.id}" data-f="type" ${dis(ok)}>${["Absent", "UFM"].map((t) => `<option ${a.type === t ? "selected" : ""}>${t}</option>`).join("")}</select></td>
+      <td>${E("enrollment", "125px", 'class="mono"')}</td><td>${E("student_name", "150px")}</td><td>${E("course_code", "80px", `list="abs-courses-${a.shift}"`)}</td>
+      <td>${E("program", "200px", `list="abs-progs-${a.shift}"`)}</td>
+      <td><select style="min-width:88px" data-t="absentees" data-id="${a.id}" data-f="room" ${dis(ok)}>${roomList(a.shift, a.room).map((r) => `<option ${r === a.room ? "selected" : ""}>${esc(r)}</option>`).join("")}</select>${bad ? ' <span class="st bad" title="room / course / programme do not match any seating-plan row – not counted in receiving">no seating row</span>' : ""}</td>
+      <td>${E("omr_serial", "110px")}</td><td>${E("new_serial", "110px")}</td><td>${E("remarks", "120px")}</td>
+      <td><button class="small sec" data-act="delrow" data-t="absentees" data-id="${a.id}" ${dis(ok)}>✕</button></td></tr>`; }).join("")}
+    </table></div><p class="help">Absent: ${rows.filter((r) => r.type === "Absent").length} · UFM: ${rows.filter((r) => r.type === "UFM").length} · Every box in the list can be corrected – it is saved when you leave the box. Rows marked “no seating row” (orange) are not counted in Answer Sheet Receiving until room / course / programme match the seating plan.</p>`;
 }
 async function absLookup(form) {
   const fd = Object.fromEntries(new FormData(form));
   await dayStudents();
   const e = String(fd.enrollment || "").trim().toUpperCase();
+  // 1st the datesheet (name, course, programme, Regular / Back), then the seating plan (room and the programme as written there)
   const s = A.students.rows.find((x) => x.shift === fd.shift && String(x.enrollment).toUpperCase() === e);
   const allocs = A.d.allocations.filter((a) => a.shift === fd.shift);
-  const loc = locateStudent(e, s ? s.course_code : null, allocs) || locateStudent(e, null, allocs);
-  A.absForm = { ...fd, enrollment: e, looked: true, student: s || null, course: s ? s.course_code : loc ? loc.course_code : "",
-    room: loc ? loc.room : A.model.shifts[fd.shift].rooms[0], room0: loc ? loc.room : "", program: loc ? loc.program : "" };
+  const m = matchSeating(e, allocs, s || null);
+  const loc = m && m.row;
+  A.absForm = { ...fd, enrollment: e, looked: true, student: s || null, sure: !!(m && m.sure), course: s ? s.course_code : loc ? loc.course_code : "",
+    room: loc ? loc.room : A.model.shifts[fd.shift].rooms[0], room0: loc ? loc.room : "", program: loc ? loc.program : s ? s.program : "", seatType: loc ? loc.exam_type || "Regular" : "" };
   render();
 }
 
@@ -752,7 +767,7 @@ async function importDatesheet(file) {
     const c = courses.get(ck) || { date, shift, code, name, total: 0, programs: new Set() };
     c.total += 1; c.programs.add(prg); if (!c.name) c.name = name; courses.set(ck, c);
     if (enr) students.set(`${date}|${shift}|${enr}`, { date, shift, enrollment: enr, name: String(pick(r, "sFirstName", "StudentName", "Name")).trim(), program: prg, course_code: code,
-      institute: String(pick(r, "Institute")).trim(), status: String(pick(r, "StudentStatus")).trim() });
+      institute: String(pick(r, "Institute")).trim(), status: String(pick(r, "ExamType") || pick(r, "StudentStatus")).trim() });   // ExamType "Auto" = back paper
   }
   if (!courses.size) throw new Error("No exam rows found – is this the exam report with Date / CourseCode / sEnrollmentNo columns?");
   if (!confirm(`Found ${courses.size} course-shift entries and ${students.size} student entries on ${new Set([...courses.values()].map((c) => c.date)).size} dates.\nReplace the current datesheet?`)) { prog(""); return; }

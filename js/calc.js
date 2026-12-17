@@ -19,10 +19,14 @@ export function inRange(e, from, to) {
 const STOP = new Set(["and", "of", "with", "in", "the", "for", "hons", "honours", "h"]);
 const words = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim().split(" ").filter((w) => w && !STOP.has(w));
 export function progScore(dsProg, seatProg) {
-  const w = words(dsProg), have = new Set(w);
-  for (let n = 2; n <= 5; n++) for (let i = 0; i + n <= w.length; i++) have.add(w.slice(i, i + n).map((x) => x[0]).join(""));   // initials: cse, ai, ml, hgmm …
-  const sw = words(seatProg); if (!sw.length) return 0;
-  return sw.filter((x) => have.has(x)).length / sw.length;
+  const w = words(dsProg); const have = new Map(w.map((x) => [x, 1]));
+  for (let n = 2; n <= 5; n++) for (let i = 0; i + n <= w.length; i++) { const a = w.slice(i, i + n).map((x) => x[0]).join(""); if (!have.has(a)) have.set(a, n); }  // initials: cse = 3 words
+  const sw = words(seatProg); if (!sw.length || !w.length) return 0;
+  // 1st: share of the seating name's words found in the student's programme (a word like "Data" that is not there counts against);
+  // 2nd: how much of the student's programme the seating name covers – "B.Tech (CSE)" must not tie with "… (Cyber Security)"
+  const hit = sw.filter((x) => have.has(x));
+  const cover = Math.min(1, hit.reduce((a, x) => a + have.get(x), 0) / w.length);
+  return hit.length / sw.length + 0.1 * cover;
 }
 const isBack = (t) => /back|auto|re-?appear|supp/i.test(String(t || ""));
 // the seating-plan row of a student: enrollment inside the row's range, same course as the datesheet,
@@ -36,7 +40,10 @@ export function matchSeating(enrollment, allocs, st) {
   let pool = inR.length ? inR : st ? cand : [];
   if (!pool.length) return null;
   if (st && st.status) { const want = isBack(st.status); const t = pool.filter((a) => isBack(a.exam_type) === want); if (t.length) pool = t; }
-  if (pool.length > 1 && st && st.program) pool = pool.slice().sort((x, y) => progScore(st.program, y.program) - progScore(st.program, x.program));
+  if (pool.length > 1 && st && st.program) {
+    const exact = pool.filter((a) => (a.program || "").trim().toLowerCase() === st.program.trim().toLowerCase());
+    pool = exact.length ? exact : pool.slice().sort((x, y) => progScore(st.program, y.program) - progScore(st.program, x.program));
+  }
   return { row: pool[0], sure: inR.length > 0 && new Set(pool.map((a) => a.room + "|" + a.program)).size === 1 };
 }
 export function locateStudent(enrollment, course, allocs) {
@@ -74,6 +81,7 @@ const cnt = (L) => L.reduce((n, x) => n + x.to - x.from + 1, 0);
 function withIv(L, iv) { return { ...L, intervals: iv, count: cnt(iv) }; }
 // exam type (Regular / Back Paper) of an absentee: from the seating-plan row whose enrollment range holds the student
 export function absExamType(a, allocs) {
+  if (a.exam_type) return /back/i.test(a.exam_type) ? "Back Paper" : "Regular";   // stored with the entry (datesheet / seating plan / typed)
   const same = allocs.filter((x) => x.shift === a.shift && x.room === a.room && x.course_code === a.course_code && (x.program || "") === (a.program || ""));
   const hit = same.find((x) => inRange(a.enrollment, x.enrol_from, x.enrol_to));
   if (hit) return hit.exam_type || "Regular";

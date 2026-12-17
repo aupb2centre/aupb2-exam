@@ -1,6 +1,6 @@
 // AUPB2 Exam Centre – main application
 import { createDB, niceError } from "./db.js";
-import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent, matchSeating, inRange, subtractIv } from "./calc.js";
+import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent, matchSeating, inRange, subtractIv, absExamType } from "./calc.js";
 import { parseList, seriesTo, boxOf } from "./serials.js";
 import { pdfPages, parseSeating, parseInvigilation, filterOurs, roomKey, floorKey } from "./pdfparse.js";
 import * as R from "./reports.js";
@@ -379,12 +379,13 @@ function vAbs() {
         <label>Course <input name="course" list="abs-courses" value="${esc(f.course || "")}" required></label>
         <label>Room <select name="room">${roomList(f.shift, f.room).map((r) => `<option ${r === f.room ? "selected" : ""}>${esc(r)}</option>`).join("")}</select></label>
         <label>Program <input name="program" list="abs-progs" value="${esc(f.program || "")}" style="min-width:240px" title="Pick the programme as written in the seating plan (list), or type it"></label>
+        <label>Regular / Back <select name="exam_type">${["Regular", "Back Paper"].map((t) => `<option ${(f.exam_type || "Regular") === t ? "selected" : ""}>${t}</option>`).join("")}</select></label>
         ${dl("abs-courses", [...new Set(seatOf(f.shift).map((a) => a.course_code))])}${dl("abs-progs", progList(f.shift, f.course).concat(f.student && f.student.program ? [f.student.program] : []))}
         <label title="Absent: serial of the blank answer sheet returned. UFM: serial of the student's answer sheet that was seized.">OMR serial <span class="help">(Absent: blank sheet returned · UFM: sheet seized)</span> <input name="omr_serial" value="${esc(f.omr_serial || "")}" placeholder="optional"></label>
         <label title="UFM only: serial of the new answer sheet given to the student against the seized one. It is added to the room's issued sheets on the Answer Sheets page.">New sheet given <span class="help">(UFM only)</span> <input name="new_serial" value="${esc(f.new_serial || "")}" placeholder="UFM only"></label>
         <label>Remarks <input name="remarks" value="${esc(f.remarks || "")}"></label>
         <button type="submit">Add</button></div>` : ""}</form></div>` : ""}
-    <div class="tw"><table class="t"><tr><th>Shift</th><th>Type</th><th>Enrollment</th><th>Name</th><th>Course</th><th>Program</th><th>Room</th><th>OMR serial <span class="help">(blank returned / UFM seized)</span></th><th>New sheet given <span class="help">(UFM)</span></th><th>Remarks</th><th></th></tr>
+    <div class="tw"><table class="t"><tr><th>Shift</th><th>Type</th><th>Enrollment</th><th>Name</th><th>Course</th><th>Program</th><th>Regular / Back</th><th>Room</th><th>OMR serial <span class="help">(blank returned / UFM seized)</span></th><th>New sheet given <span class="help">(UFM)</span></th><th>Remarks</th><th></th></tr>
     ${SHIFTS.map((sh) => dl("abs-progs-" + sh, progList(sh)) + dl("abs-courses-" + sh, [...new Set(seatOf(sh).map((x) => x.course_code))])).join("")}
     ${rows.map((a) => { const E = (fld, w, extra = "") => `<input data-t="absentees" data-id="${a.id}" data-f="${fld}" value="${esc(a[fld] || "")}" style="width:${w}" ${extra} ${dis(ok)}>`;
       const bad = A.model.shifts[a.shift].absUnmatched.some((x) => x.id === a.id);
@@ -392,6 +393,7 @@ function vAbs() {
       <td><select style="min-width:84px" data-t="absentees" data-id="${a.id}" data-f="type" ${dis(ok)}>${["Absent", "UFM"].map((t) => `<option ${a.type === t ? "selected" : ""}>${t}</option>`).join("")}</select></td>
       <td>${E("enrollment", "125px", 'class="mono"')}</td><td>${E("student_name", "150px")}</td><td>${E("course_code", "80px", `list="abs-courses-${a.shift}"`)}</td>
       <td>${E("program", "200px", `list="abs-progs-${a.shift}"`)}</td>
+      <td><select style="min-width:100px" data-t="absentees" data-id="${a.id}" data-f="exam_type" ${dis(ok)}>${["Regular", "Back Paper"].map((t) => `<option ${absExamType(a, A.d.allocations) === t ? "selected" : ""}>${t}</option>`).join("")}</select></td>
       <td><select style="min-width:88px" data-t="absentees" data-id="${a.id}" data-f="room" ${dis(ok)}>${roomList(a.shift, a.room).map((r) => `<option ${r === a.room ? "selected" : ""}>${esc(r)}</option>`).join("")}</select>${bad ? ' <span class="st bad" title="room / course / programme do not match any seating-plan row – not counted in receiving">no seating row</span>' : ""}</td>
       <td>${E("omr_serial", "110px")}</td><td>${E("new_serial", "110px")}</td><td>${E("remarks", "120px")}</td>
       <td><button class="small sec" data-act="delrow" data-t="absentees" data-id="${a.id}" ${dis(ok)}>✕</button></td></tr>`; }).join("")}
@@ -407,7 +409,8 @@ async function absLookup(form) {
   const m = matchSeating(e, allocs, s || null);
   const loc = m && m.row;
   A.absForm = { ...fd, enrollment: e, looked: true, student: s || null, sure: !!(m && m.sure), course: s ? s.course_code : loc ? loc.course_code : "",
-    room: loc ? loc.room : A.model.shifts[fd.shift].rooms[0], room0: loc ? loc.room : "", program: loc ? loc.program : s ? s.program : "", seatType: loc ? loc.exam_type || "Regular" : "" };
+    room: loc ? loc.room : A.model.shifts[fd.shift].rooms[0], room0: loc ? loc.room : "", program: loc ? loc.program : s ? s.program : "", seatType: loc ? loc.exam_type || "Regular" : "",
+    exam_type: loc ? loc.exam_type || "Regular" : s && /auto|back|re-?appear|supp/i.test(s.status || "") ? "Back Paper" : "Regular" };
   render();
 }
 
@@ -801,22 +804,34 @@ async function doExport() {
 async function doImport(file) {
   const r = await readDayWorkbook(file, ctxDay(), await dayStudents());
   r.warn.forEach((w) => toast(w, true));
+  const rebuilt = new Set();
   for (const sh of SHIFTS) {
     const rows = r.alloc.filter((x) => x.shift === sh);
-    if (rows.length && !A.d.allocations.some((a) => a.shift === sh) && confirm(`There is no seating plan for the ${SHIFT_NAME[sh]} shift in the software. Take the room-wise student numbers from the Excel QP sheet (${rows.length} rows)?`)) {
+    const cur = A.d.allocations.filter((a) => a.shift === sh);
+    const fromExcel = cur.length && cur.every((a) => a.source === "excel");   // made by an earlier Excel import → replaced
+    if (rows.length && (!cur.length || fromExcel) && confirm((fromExcel ? `The ${SHIFT_NAME[sh]} seating plan in the software came from an earlier Excel import (without programmes).` : `There is no seating plan for the ${SHIFT_NAME[sh]} shift in the software.`)
+      + `\n\nRebuild it from this Excel workbook (room × course × programme × Regular / Back with student numbers – ${rows.length} rows)?\n\n(If you still have the seating-plan PDF of that day, you can load it in Day Setup instead – it also gives the enrolment ranges.)`)) {
+      if (fromExcel) { await db.remove("allocations", { date: A.date, shift: sh }); await db.remove("receiving", { date: A.date, shift: sh }); }
       await db.insert("allocations", rows.map((x) => ({ ...x, date: A.date })));
-      await ensureDayRooms(sh, rows.map((x) => x.room));
+      await ensureDayRooms(sh, rows.map((x) => x.room)); rebuilt.add(sh);
     }
   }
-  const msg = `Excel file for ${r.date}:\n• ${r.qp.length} question-paper rows\n• ${r.as.length} answer-sheet rooms\n• ${r.abs.length} absentees/UFM\n• ${r.recv.length} receiving rows\n• ${r.inv.length} invigilators\n\nSave these into ${A.date}? (existing entries of this day are updated)`;
+  const haveBox = new Set(A.boxes.map((b) => Number(b.box_no)));
+  const newBoxes = (r.boxes || []).filter((b) => !haveBox.has(Number(b.box_no)));
+  const msg = `Excel file for ${r.date}:\n• ${r.qp.length} question-paper rows\n• ${r.as.length} answer-sheet rooms\n• ${r.abs.length} absentees/UFM\n• ${r.recv.length} receiving rows\n• ${r.inv.length} invigilators${newBoxes.length ? `\n• ${newBoxes.length} answer-sheet boxes missing in the software (box register)` : ""}\n\nSave these into ${A.date}? (existing entries of this day are updated)`;
   if (r.date !== A.date && !confirm(`The workbook is for ${r.date} but the chosen day is ${A.date}. Continue anyway?`)) return;
   if (!confirm(msg)) return;
+  if (newBoxes.length) { await db.upsert("boxes", newBoxes); A.boxes = await db.select("boxes", {}, "box_no"); }
   if (r.qp.length) await db.upsert("qp_entries", r.qp.map((x) => ({ ...x, date: A.date })));
   if (r.as.length) await db.upsert("as_issues", r.as.map((x) => ({ ...x, date: A.date })));
   if (r.abs.length) {
-    const have = new Set(A.d.absentees.map((a) => a.shift + "|" + a.enrollment));
+    // new entries are added; entries already in the software are corrected to the workbook (the workbook is the record)
+    const have = new Map(A.d.absentees.map((a) => [a.shift + "|" + String(a.enrollment).toUpperCase(), a]));
     const add = r.abs.filter((a) => !have.has(a.shift + "|" + a.enrollment)).map((x) => ({ ...x, date: A.date }));
     if (add.length) await db.insert("absentees", add);
+    for (const x of r.abs) { const old = have.get(x.shift + "|" + x.enrollment); if (!old) continue;
+      const patch = Object.fromEntries(Object.entries(x).filter(([k, v]) => !["shift", "enrollment"].includes(k) && v !== null && v !== "" && v !== old[k]));
+      if (Object.keys(patch).length) await db.update("absentees", { id: old.id }, patch); }
   }
   if (r.recv.length) await db.upsert("receiving", r.recv.map((x) => ({ ...x, date: A.date })));
   if (r.inv.length) for (const sh of SHIFTS) {
@@ -952,7 +967,7 @@ const forms = {
     const enr0 = String(fd.enrollment).trim().toUpperCase();
     if (A.d.absentees.some((a) => a.shift === fd.shift && String(a.enrollment).toUpperCase() === enr0)) throw new Error(`${enr0} is already entered for the ${SHIFT_NAME[fd.shift]} shift.`);
     await db.insert("absentees", [{ date: A.date, shift: fd.shift, type: fd.type, enrollment: String(fd.enrollment).trim().toUpperCase(), course_code: fd.course,
-      room: fd.room, program: fd.program || "", student_name: String(fd.student_name || (st0 ? st0.name : "")).trim(), omr_serial: fd.omr_serial, new_serial: fd.type === "UFM" ? String(fd.new_serial || "").trim() || null : null, remarks: fd.remarks }]);
+      room: fd.room, program: fd.program || "", exam_type: fd.exam_type || "Regular", student_name: String(fd.student_name || (st0 ? st0.name : "")).trim(), omr_serial: fd.omr_serial, new_serial: fd.type === "UFM" ? String(fd.new_serial || "").trim() || null : null, remarks: fd.remarks }]);
     A.absForm = { shift: fd.shift, type: fd.type }; toast("Added."); await refresh();
     const i = document.querySelector('input[name="enrollment"]'); if (i) i.focus();
   },

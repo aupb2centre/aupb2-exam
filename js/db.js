@@ -37,6 +37,15 @@ function supabaseDB(cfg) {
   const sb = window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseKey, { auth: { persistSession: true } });
   let profile = null;
   const chk = ({ data, error }) => { if (error) throw new Error(nice(error)); return data; };
+  // columns added in later versions: if the database has not been updated yet (setup.sql not run again), save without them
+  const NEWCOLS = ["exam_type"]; const missing = new Set();
+  const strip = (rows) => (missing.size ? [].concat(rows).map((r) => { const x = { ...r }; missing.forEach((c) => delete x[c]); return x; }) : rows);
+  const colErr = (error) => error && NEWCOLS.find((c) => String(error.message || "").includes(`'${c}'`) || String(error.message || "").includes(`"${c}"`));
+  const run = async (make, rows) => {
+    let res = await make(strip(rows)); const c = colErr(res.error);
+    if (c) { missing.add(c); console.warn(`Column ${c} is missing – run supabase/update_17-12-2026.sql`); res = await make(strip(rows)); }
+    return chk(res);
+  };
   const applyMatch = (q, match) => { for (const [k, v] of Object.entries(match || {})) q = Array.isArray(v) ? q.in(k, v) : q.eq(k, v); return q; };
   return {
     mode: "supabase",
@@ -79,16 +88,16 @@ function supabaseDB(cfg) {
       rows = dedupe(table, [].concat(rows)); if (!rows.length) return [];
       const out = [];
       for (let i = 0; i < rows.length; i += 500)
-        out.push(...chk(await sb.from(table).upsert(rows.slice(i, i + 500), { onConflict: KEYS[table].join(",") }).select()));
+        out.push(...(await run((rr) => sb.from(table).upsert(rr, { onConflict: KEYS[table].join(",") }).select(), rows.slice(i, i + 500))));
       return out;
     },
     async insert(table, rows) {
       rows = [].concat(rows); if (!rows.length) return [];
       const out = [];
-      for (let i = 0; i < rows.length; i += 500) out.push(...chk(await sb.from(table).insert(rows.slice(i, i + 500)).select()));
+      for (let i = 0; i < rows.length; i += 500) out.push(...(await run((rr) => sb.from(table).insert(rr).select(), rows.slice(i, i + 500))));
       return out;
     },
-    async update(table, match, patch) { return chk(await applyMatch(sb.from(table).update(patch), match).select()); },
+    async update(table, match, patch) { return run((pp) => applyMatch(sb.from(table).update(pp[0]), match).select(), [patch]); },
     async remove(table, match) { if (!Object.keys(match).length) throw new Error("refusing to delete without a filter"); chk(await applyMatch(sb.from(table).delete(), match)); },
     async rpc(name, args) { return chk(await sb.rpc(name, args)); },
     async users(action, payload = {}) {

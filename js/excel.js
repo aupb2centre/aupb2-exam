@@ -1,5 +1,5 @@
 // AUPB2 – Excel day workbook: export (fill the template's yellow cells) and import (read an offline-filled workbook)
-import { SHIFTS, SHIFT_TIME, inRange, locateStudent } from "./calc.js";   // inRange: Regular / Back of each student
+import { SHIFTS, SHIFT_TIME, inRange, locateStudent, matchSeating } from "./calc.js";   // inRange: Regular / Back of each student
 
 const TEMPLATE = "AUPB2_Day_Workbook.xlsx";
 const NROOM = 15, NQP = 50;
@@ -258,32 +258,82 @@ export async function readDayWorkbook(file, c, students) {
   if (typeof date === "number") { const d = new Date(Math.round((date - 25569) * 86400000)); date = `${String(d.getUTCDate()).padStart(2, "0")}.${String(d.getUTCMonth() + 1).padStart(2, "0")}.${d.getUTCFullYear()}`; }
   date = str(date);
   const roomsOf = { M: Array.from({ length: NROOM }, (_, k) => str(val("QP", ROOMCOL(k) + 3))), E: Array.from({ length: NROOM }, (_, k) => str(val("QP", ROOMCOL(k) + 4))) };
+  // workbooks downloaded before 16.12.2026 have the older layout (4 invigilators per room, 50 + 20 receiving rows per shift):
+  // find the blocks by their headings, so every version reads correctly
+  const findRow = (sh, re, from, to) => { for (let r = from; r <= to; r++) { const x = val(sh, "A" + r); if (typeof x === "string" && re.test(x)) return r; } return null; };
+  const invEve = findRow("INV", /2:00|evening/i, 40, 140);
+  const L_NSLOT = invEve ? Math.round((invEve - INV0.M) / NROOM) : NSLOT;
+  const L_INV0 = { M: INV0.M, E: invEve ? invEve + 2 : INV0.E };
+  const rcvX1 = findRow("RCV", /^extra program/i, 20, 120), rcvEve = findRow("RCV", /^evening/i, 40, 200), rcvX2 = rcvEve ? findRow("RCV", /^extra program/i, rcvEve, rcvEve + 150) : null;
+  const L_RCVP0 = { M: RCVP0.M, E: rcvEve ? rcvEve + 2 : RCVP0.E }, L_RCVS0 = { M: rcvX1 ? rcvX1 + 2 : RCVS0.M, E: rcvX2 ? rcvX2 + 2 : RCVS0.E };
+  const L_NPAIR = rcvX1 ? rcvX1 - RCVP0.M : NPAIR, L_NSPLIT = rcvX1 && rcvEve ? rcvEve - (rcvX1 + 2) - 1 : NSPLIT;
+  if (L_NSLOT !== NSLOT || L_NPAIR !== NPAIR) warn.push(`Older workbook layout recognised (${L_NSLOT} invigilators per room, ${L_NPAIR} receiving rows per shift) – read accordingly.`);
   const staffWB = {}; for (let r = 5; r <= 365; r++) { const n = str(val("Staff", "B" + r)); if (n) staffWB[n] = str(val("Staff", "A" + r)); }
-  const out = { date, qp: [], as: [], inv: [], abs: [], recv: [], alloc: [], warn };
+  const out = { date, qp: [], as: [], inv: [], abs: [], recv: [], alloc: [], boxes: [], warn };
+  // the workbook's own student list (written when it was downloaded): course, name, programme and Regular / Back of every student
+  const wbStu = {};
+  if (wb.Sheets.Students) for (let r = 2; r <= 40000; r++) {
+    const enr = str(val("Students", "E" + r)).toUpperCase(); if (!enr) { if (!val("Students", "A" + r) && !val("Students", "A" + (r + 1))) break; continue; }
+    const sh = str(val("Students", "B" + r)).toUpperCase().startsWith("E") ? "E" : "M";
+    wbStu[sh + "|" + enr] = { course_code: str(val("Students", "C" + r)), name: str(val("Students", "F" + r)), program: str(val("Students", "G" + r)),
+      status: str(val("Students", "K" + r)), type: str(val("Students", "N" + r)) };
+  }
+  const allocsBy = {};
+  const dsStu = {}; for (const s of students || []) dsStu[s.shift + "|" + String(s.enrollment).toUpperCase()] = s;
+  // box register (the boxes are needed for the box numbers and balances)
+  if (wb.Sheets.Boxes) for (let r = 5; r <= 104; r++) {
+    const no = numv(val("Boxes", "B" + r)); const from = numv(val("Boxes", "D" + r)); if (!no || !from) continue;
+    let rec = val("Boxes", "C" + r); if (typeof rec === "number") rec = new Date(Math.round((rec - 25569) * 86400000)).toISOString().slice(0, 10); else if (rec) { const m = String(rec).match(/(\d{1,2})[./-](\d{1,2})[./-](\d{4})/); rec = m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : null; }
+    out.boxes.push({ box_no: no, received_on: rec || null, serial_from: from, serial_to: numv(val("Boxes", "E" + r)) || from + 249, remarks: str(val("Boxes", "H" + r)) || null });
+  }
   for (const sh of SHIFTS) {
-    const allocs = c.d.allocations.filter((a) => a.shift === sh);
     const rooms = roomsOf[sh];
+    const qpCount = {};
     for (let i = 0; i < NQP; i++) {
       const r = QP0[sh] + i; const code = str(val("QP", "D" + r)); if (!code) continue;
       out.qp.push({ shift: sh, course_code: code, received: numv(val("QP", "Z" + r)), received_back: numv(val("QP", "AC" + r)), paper_id: str(val("QP", "AG" + r)) || null, remarks: str(val("QP", "AH" + r)) || null });
-      rooms.forEach((rm, k) => { const n = numv(val("QP", ROOMCOL(k) + r)); if (rm && n) out.alloc.push({ shift: sh, room: rm, course_code: code, program: "", exam_type: "Regular", students: n, source: "excel" }); });
+      rooms.forEach((rm, k) => { const n = numv(val("QP", ROOMCOL(k) + r)); if (rm && n) qpCount[rm + "|" + code] = n; });
     }
     rooms.forEach((rm, k) => {
       if (!rm) return; const r = AS0[sh] + k;
       const e = { shift: sh, room: rm, series_from: numv(val("AS", "G" + r)), series_to: numv(val("AS", "H" + r)), separate: str(val("AS", "K" + r)) || null,
         blank: str(val("AS", "R" + r)) || null, damaged: str(val("AS", "U" + r)) || null, replacement: str(val("AS", "X" + r)) || null, ufm: str(val("AS", "AB" + r)) || null };
       if (Object.entries(e).some(([key, x]) => !["shift", "room"].includes(key) && x !== null)) out.as.push(e);
-      for (let s = 0; s < NSLOT; s++) {
-        const name = str(val("INV", "H" + (INV0[sh] + NSLOT * k + s))); if (!name) continue;
+      for (let s = 0; s < L_NSLOT; s++) {
+        const name = str(val("INV", "H" + (L_INV0[sh] + L_NSLOT * k + s))); if (!name) continue;
         const st = c.staff.find((x) => x.name === name);
         out.inv.push({ shift: sh, room: rm, slot: s + 1, staff_code: st ? st.code : staffWB[name] || "", staff_name: name });
       }
     });
-    // receiving: translate datesheet program names back to the seating-plan names
     const typeOfRow = (r) => (/back/i.test(str(val("RCV", "P" + r))) ? "Back Paper" : "Regular");
+    const progOf = (r) => { const p = str(val("RCV", "D" + r)) || str(val("RCV", "C" + r)); return /^Select/i.test(p) ? "" : p; };
+    // room and course of each pair row: as the workbook orders them (room by room in QP order, courses in QP order, only where the
+    // QP sheet has students) – needed when the file was not opened and saved in Excel (no calculated values)
+    const pairs = [];
+    rooms.forEach((rm, k) => { if (!rm) return; for (let i = 0; i < NQP; i++) { const q = QP0[sh] + i; const code = str(val("QP", "D" + q)); if (code && numv(val("QP", ROOMCOL(k) + q))) pairs.push([rm, code]); } });
+    const pairAt = (i) => { const r = L_RCVP0[sh] + i; return [str(val("RCV", "A" + r)) || (pairs[i] || [])[0] || "", str(val("RCV", "B" + r)) || (pairs[i] || [])[1] || ""]; };
+    // the seating plan as the workbook had it (RCV: room × course × programme × Regular / Back with student numbers) – used when
+    // the software has no seating plan for this shift any more (e.g. after deleting data)
+    const progsOfCourse = (code) => [...new Set(Object.entries(wbStu).filter(([k, v]) => k.startsWith(sh + "|") && v.course_code === code).map(([, v]) => v.program))];
+    const seatRows = [], splitSum = {};
+    for (let i = 0; i < L_NSPLIT; i++) { const r = L_RCVS0[sh] + i; const room = str(val("RCV", "A" + r)), course = str(val("RCV", "B" + r)), n = numv(val("RCV", "E" + r));
+      if (!room || !course || !n) continue;
+      seatRows.push({ shift: sh, room, course_code: course, program: progOf(r), exam_type: typeOfRow(r), students: n, source: "excel" }); splitSum[room + "|" + course] = (splitSum[room + "|" + course] || 0) + n; }
+    for (let i = 0; i < L_NPAIR; i++) { const r = L_RCVP0[sh] + i; const [room, course] = pairAt(i); if (!room || !course) continue;
+      let prog = progOf(r); if (!prog) { const ps = progsOfCourse(course); if (ps.length === 1) prog = ps[0]; }
+      const n = (qpCount[room + "|" + course] || numv(val("RCV", "E" + r)) || 0) - (splitSum[room + "|" + course] || 0);
+      if (n > 0) seatRows.unshift({ shift: sh, room, course_code: course, program: prog, exam_type: typeOfRow(r), students: n, source: "excel" }); }
+    seatRows.sort((a, b) => rooms.indexOf(a.room) - rooms.indexOf(b.room));
+    if (!seatRows.length) Object.entries(qpCount).forEach(([k, n]) => { const [room, course] = k.split("|"); seatRows.push({ shift: sh, room, course_code: course, program: "", exam_type: "Regular", students: n, source: "excel" }); });
+    // a seating plan from the PDF is kept; one that only came from an earlier Excel import is rebuilt from this workbook
+    const have = c.d.allocations.filter((a) => a.shift === sh && a.source !== "excel");
+    const allocs = have.length ? have : seatRows;
+    allocsBy[sh] = allocs;
+    // receiving: translate datesheet program names back to the seating-plan names
     const groupsOf = (room, course, type) => [...new Set(allocs.filter((a) => a.room === room && a.course_code === course && (a.exam_type || "Regular") === type).map((a) => a.program || ""))];
     const back = (room, course, dsName, type) => {
       const g = groupsOf(room, course, type); if (g.length <= 1) return g[0] ?? dsName;
+      if (g.includes(dsName)) return dsName;
       const hit = allocs.find((a) => a.room === room && a.course_code === course && (a.exam_type || "Regular") === type && dsProgramOf(a, students) === dsName);
       return hit ? hit.program || "" : dsName;
     };
@@ -291,21 +341,33 @@ export async function readDayWorkbook(file, c, students) {
       if (!room || !course || rec === null) return;
       out.recv.push({ shift: sh, room, course_code: course, program: back(room, course, prog, type), exam_type: type, received: rec });
     };
-    for (let i = 0; i < NPAIR; i++) { const r = RCVP0[sh] + i; const room = str(val("RCV", "A" + r)), course = str(val("RCV", "B" + r));
-      let prog = str(val("RCV", "C" + r)); if (/^Select/.test(prog)) prog = str(val("RCV", "D" + r));
+    for (let i = 0; i < L_NPAIR; i++) { const r = L_RCVP0[sh] + i; const [room, course] = pairAt(i);
       const rec = numv(val("RCV", "I" + r));
-      if (rec !== null && !room) warn.push(`RCV row ${r}: received count without room (open and save the file in Excel first).`);
-      addRecv(room, course, prog, rec, typeOfRow(r)); }
-    for (let i = 0; i < NSPLIT; i++) { const r = RCVS0[sh] + i; addRecv(str(val("RCV", "A" + r)), str(val("RCV", "B" + r)), str(val("RCV", "D" + r)) || str(val("RCV", "C" + r)), numv(val("RCV", "I" + r)), typeOfRow(r)); }
+      if (rec !== null && !room) warn.push(`RCV row ${r}: received count without room.`);
+      addRecv(room, course, progOf(r), rec, typeOfRow(r)); }
+    for (let i = 0; i < L_NSPLIT; i++) { const r = L_RCVS0[sh] + i; addRecv(str(val("RCV", "A" + r)), str(val("RCV", "B" + r)), progOf(r), numv(val("RCV", "I" + r)), typeOfRow(r)); }
+    out.alloc.push(...seatRows);
   }
+  // absentees / UFM: course, name, programme and Regular / Back from the workbook's student list or the datesheet (the ABS sheet's
+  // own lookups have no values when the file was not saved in Excel), then the matching seating row gives room and programme
   for (let r = 5; r <= 204; r++) {
     const enr = str(val("ABS", "D" + r)).toUpperCase(); if (!enr) continue;
     const sh = str(val("ABS", "B" + r)).toUpperCase().startsWith("E") ? "E" : "M";
-    const room = str(val("ABS", "I" + r)), course = str(val("ABS", "G" + r));
-    const allocs = c.d.allocations.filter((a) => a.shift === sh);
-    const loc = locateStudent(enr, course || null, allocs) || locateStudent(enr, null, allocs);
-    out.abs.push({ shift: sh, type: /ufm/i.test(str(val("ABS", "C" + r))) ? "UFM" : "Absent", enrollment: enr, student_name: str(val("ABS", "E" + r)),
-      course_code: course || (loc ? loc.course_code : ""), room: room || (loc ? loc.room : ""), program: loc && (!room || loc.room === room) ? loc.program || "" : str(val("ABS", "F" + r)),
+    const ws = wbStu[sh + "|" + enr] || null, ds = dsStu[sh + "|" + enr] || null;
+    const room0 = str(val("ABS", "I" + r));
+    const course = str(val("ABS", "G" + r)) || (ws && ws.course_code) || (ds && ds.course_code) || "";
+    const typeHint = ws && ws.type ? ws.type : ds && ds.status ? ds.status : str(val("ABS", "O" + r));
+    const info = { course_code: course, program: (ws && ws.program) || (ds && ds.program) || str(val("ABS", "F" + r)), status: typeHint };
+    const allocs = allocsBy[sh] || [];
+    const inRoom = room0 ? allocs.filter((a) => a.room === room0) : allocs;
+    const m = course ? matchSeating(enr, inRoom.length ? inRoom : allocs, info) || matchSeating(enr, allocs, info) : null;
+    const row = m ? m.row : locateStudent(enr, null, allocs);
+    const back = /auto|back|re-?appear|supp/i.test(typeHint || "");
+    out.abs.push({ shift: sh, type: /ufm/i.test(str(val("ABS", "C" + r))) ? "UFM" : "Absent", enrollment: enr,
+      student_name: str(val("ABS", "E" + r)) || (ws && ws.name) || (ds && ds.name) || "",
+      course_code: course || (row ? row.course_code : ""), room: room0 || (row ? row.room : ""),
+      program: row && (!room0 || row.room === room0) ? row.program || "" : info.program || "",
+      exam_type: typeHint ? (back ? "Back Paper" : "Regular") : row ? row.exam_type || "Regular" : "Regular",
       omr_serial: str(val("ABS", "M" + r)) || null, new_serial: str(val("ABS", "N" + r)) || null, remarks: str(val("ABS", "K" + r)) || null });
   }
   return out;

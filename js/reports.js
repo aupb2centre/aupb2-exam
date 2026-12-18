@@ -1,6 +1,6 @@
 // AUPB2 – printable reports (HTML, print with the browser; A4, one shift per page)
-import { SHIFTS, SHIFT_NAME, SHIFT_TIME } from "./calc.js?v=18122026";
-import { fmtIv } from "./serials.js?v=18122026";
+import { SHIFTS, SHIFT_NAME, SHIFT_TIME } from "./calc.js?v=18122026b";
+import { fmtIv } from "./serials.js?v=18122026b";
 
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const v = (x) => (x === null || x === undefined ? "" : x);
@@ -91,7 +91,7 @@ export function invigilatorRecord(c) {
       const iss = (a.totalIssued || 0) + ((a.lists && a.lists.replacement.count) || 0) + ((a.lists && a.lists.ufm.count) || 0);
       // the series, and every sheet issued outside it: loose (separate) sheets, replacements and new sheets given to UFM students
       const L = a.lists || {};
-      const ser = [a.from ? `${a.from} – ${a.to}` : "", L.separate && L.separate.count ? `Loose: ${listTxt(L.separate)}` : "",
+      const ser = [a.from ? `${a.from} – ${a.to}` : "", a.missingInSeries && a.missingInSeries.count ? `Missing in box (not given): ${listTxt(a.missingInSeries)}` : "", L.separate && L.separate.count ? `Loose: ${listTxt(L.separate)}` : "",
         (L.replacementGiven || L.replacement || {}).count ? `Replacement: ${listTxt(L.replacementGiven || L.replacement)}` : "",
         (L.ufmGiven || L.ufm || {}).count ? `UFM new sheet: ${listTxt(L.ufmGiven || L.ufm)}` : ""].filter(Boolean).join("<br>");
       const floor = (c.rooms.find((r) => r.name === room) || {}).floor || "";
@@ -162,7 +162,8 @@ export function absenteeList(c) {
 const SH = (A) => (A.only ? [A.only] : SHIFTS);
 const shTag = (A) => (A.only ? ` – ${SHIFT_NAME[A.only]} shift (${SHIFT_TIME[A.only]})` : "");
 const hasShift = (A, sh) => A.models.some((m) => m.shifts[sh] && (m.shifts[sh].codes.length || m.shifts[sh].abs.length || Object.keys(m.shifts[sh].inv || {}).length));
-const perShift = (fn) => (A) => { const list = SHIFTS.filter((sh) => hasShift(A, sh)); if (!list.length) return fn(A);
+// used for the Day Reports versions (one day): Morning and Evening on separate pages, each with its own totals
+export const perShift = (fn) => (A) => { const list = SHIFTS.filter((sh) => hasShift(A, sh)); if (!list.length) return fn(A);
   return list.map((sh, i) => (i ? '<div class="pb"></div>' : "") + fn({ ...A, only: sh })).join(""); };
 const qpAll = (A) => A.models.flatMap((m) => SH(A).flatMap((sh) => m.shifts[sh].qp.map((q) => ({ date: m.date, sh, ...q }))));
 
@@ -187,7 +188,7 @@ function _sumHandover(A) {
   <table><tr>${["S. No.", "Date", "Shift", "Course Code", "Provided in file for COE", "Total submitted to COE"].map(th).join("")}</tr>
   ${low.map((q, i) => `<tr>${td(i + 1)}${td(q.date)}${td(SHIFT_TIME[q.sh])}${td(q.code)}${td(q.file)}${td(q.submitted)}</tr>`).join("") || '<tr><td colspan="6" class="c">Nil</td></tr>'}</table>`;
 }
-export const sumHandover = perShift(_sumHandover);
+export const sumHandover = _sumHandover;   // Summary (all days): both shifts together
 
 function _sumQPRegister(A) {
   const Q = qpAll(A);
@@ -196,7 +197,7 @@ function _sumQPRegister(A) {
   ${Q.map((q, i) => `<tr>${td(i + 1)}${td(q.date)}${td(SHIFT_TIME[q.sh])}${td(q.code)}${td(q.name, "")}${td(q.received)}${td(q.issued)}${td(q.unused)}${td(q.back)}${td(q.sent)}${td(q.file)}${td(q.submitted)}</tr>`).join("")}
   <tr class="tot"><td colspan="5">Total</td>${["received", "issued", "unused", "back", "sent", "file", "submitted"].map((k) => td(sum(Q.map((q) => q[k])))).join("")}</tr></table>`;
 }
-export const sumQPRegister = perShift(_sumQPRegister);
+export const sumQPRegister = _sumQPRegister;   // Summary (all days): both shifts together
 
 function _sumQPPerforma(A) {
   const Q = qpAll(A);
@@ -205,7 +206,7 @@ function _sumQPPerforma(A) {
   ${Q.map((q) => `<tr>${td(`${q.date} / ${SHIFT_NAME[q.sh]}`)}${td(SHIFT_TIME[q.sh])}${td(q.code)}${td(q.paperId)}${td(q.received)}${td(q.issued)}${td(q.unused)}${td(q.remarks, "")}</tr>`).join("")}</table>
   ${sig("Sign Centre Suptt", "Sign Dy. Suptt.", "Sign Question paper coordinator")}`;
 }
-export const sumQPPerforma = perShift(_sumQPPerforma);
+export const sumQPPerforma = _sumQPPerforma;   // Summary (all days): both shifts together
 
 function _sumConsumption(A) {
   const B = A.boxes.filter((b) => b.sheets);
@@ -217,7 +218,7 @@ function _sumConsumption(A) {
     const g = (f) => sum(as.map(f));
     return { date: m.date, sh, cand: S.totals.atCentre, issued: g((r) => r.totalIssued + r.lists.replacement.count + r.lists.ufm.count), used: g((r) => r.net),
       from: froms.length ? Math.min(...froms) : "", to: tos.length ? Math.max(...tos) : "", blank: g((r) => r.lists.blank.count), dmg: g((r) => r.lists.damaged.count),
-      repl: g((r) => r.lists.replacement.count), ufm: g((r) => r.lists.ufm.count), sep: g((r) => r.lists.separate.count),
+      repl: g((r) => r.lists.replacement.count), ufm: g((r) => r.lists.ufm.count), sep: g((r) => r.lists.separate.count), miss: g((r) => (r.missingInSeries ? r.missingInSeries.count : 0)),
       absent: S.abs.filter((a) => a.type === "Absent").length, ufmCases: S.abs.filter((a) => a.type === "UFM").length };
   }));
   const rows = mk(SH(A)), all = mk(SHIFTS);
@@ -225,7 +226,7 @@ function _sumConsumption(A) {
   // the stock left is always after ALL sessions (both shifts), also in a shift section
   const usedAll = sum(all.map((r) => r.used)), dmgAll = sum(all.map((r) => r.dmg));
   const rem = (r) => [r.blank && `Unused (blank): ${r.blank}`, r.dmg && `Damaged/cancelled: ${r.dmg}`, r.repl && `Replacement issued: ${r.repl}`, r.ufm && `UFM/other use sheets: ${r.ufm}`,
-    r.absent && `Absent: ${r.absent}`, r.ufmCases && `UFM cases: ${r.ufmCases}`, r.sep && `Separate (non-series) sheets: ${r.sep}`].filter(Boolean).join("; ");
+    r.absent && `Absent: ${r.absent}`, r.ufmCases && `UFM cases: ${r.ufmCases}`, r.sep && `Separate (non-series) sheets: ${r.sep}`, r.miss && `Missing in box (skipped in series): ${r.miss}`].filter(Boolean).join("; ");
   return `<h1>Amity University Punjab, Mohali</h1><h2>Performa For Daily Consumption of Answer-Books (36 Pages)</h2><div class="meta">Exam Centre: ${esc(A.s.centreName)} &nbsp; Examination:- ${esc(A.s.examName)}${shTag(A)}</div>
   <table><tr><th rowspan="2">Date</th><th rowspan="2">Session</th><th colspan="3">Answer-Books Received</th><th rowspan="2">No of candidates in the session</th><th rowspan="2">No. of Sheets Issued</th><th colspan="3">Answer-Books Consumed</th>
     <th rowspan="2">Balance / Damage / Missing if any</th><th rowspan="2">Signature of the Coordinator</th><th rowspan="2">Signature of the Centre Superintendent</th><th rowspan="2">Remarks</th></tr>
@@ -235,7 +236,7 @@ function _sumConsumption(A) {
   <tr class="tot"><td colspan="5">Total</td>${td(sum(rows.map((r) => r.cand)))}${td(sum(rows.map((r) => r.issued)))}${td(used)}<td></td><td></td>${td(sum(rows.map((r) => r.blank + r.dmg)))}<td colspan="3">${A.only ? `${SHIFT_NAME[A.only]} consumption = ${used}; remaining sheets after all sessions (both shifts) = ${rec - usedAll - dmgAll} + ${dmgAll} damaged` : `Total consumption = ${used}; remaining sheets = ${rec - used - dmg} + ${dmg} damaged`}</td></tr></table>
   <p class="note">Note- One copy of this performa duly filled in should be sent to the Controller of Examination at the end of examination. Balance and damaged sheets to be deposited to the Controller of Examination at the end of examination.</p>`;
 }
-export const sumConsumption = perShift(_sumConsumption);
+export const sumConsumption = _sumConsumption;   // Summary (all days): both shifts together
 
 function _sumIssueRegister(A) {
   const rows = A.models.flatMap((m) => SH(A).flatMap((sh) => m.shifts[sh].as.filter((r) => r.totalIssued || r.students).map((r) => ({ date: m.date, sh, ...r }))));
@@ -246,14 +247,14 @@ function _sumIssueRegister(A) {
   ${rows.map((r, i) => `<tr>${td(i + 1)}${td(r.date)}${td(r.sh)}${td(r.room)}${td(r.students)}${td(r.from ? `${r.from} – ${r.to}` : "")}${td(listTxt(r.lists.separate), "")}${td(r.totalIssued)}
     ${td(blankTxt(r), "")}${td(listTxt(r.lists.damaged), "")}${td(listTxt(r.lists.replacement), "")}${td(listTxt(r.lists.ufm), "")}${td(r.net)}${td((r.crossDay || []).join(", "), "")}</tr>`).join("")}</table>`;
 }
-export const sumIssueRegister = perShift(_sumIssueRegister);
+export const sumIssueRegister = _sumIssueRegister;   // Summary (all days): both shifts together
 
 export function sumBoxes(A) {
   const B = A.boxes;
   return `${sheet(A.s, `Answer Sheet (OMR) Box Balance – ${esc(A.s.centreName)}`)}
-  <table><tr>${["Box No.", "Date Received", "Serial From", "Serial To", "Sheets", "Issued (all days)", "Blank Returned", "Net Consumed", "Balance", "Check"].map(th).join("")}</tr>
-  ${B.map((b) => `<tr>${td("Box " + b.box_no)}${td(b.received_on)}${td(b.serial_from)}${td(b.serial_to)}${td(b.sheets)}${td(b.issued)}${td(b.blank)}${td(b.net)}${td(b.balance)}${td(b.balance < 0 ? "Over-issued – check serials" : b.balance === 0 ? "Fully used" : "OK")}</tr>`).join("")}
-  <tr class="tot"><td colspan="4">Total (${B.length} boxes)</td>${["sheets", "issued", "blank", "net", "balance"].map((k) => td(sum(B.map((b) => b[k])))).join("")}<td></td></tr></table>`;
+  <table><tr>${["Box No.", "Date Received", "Serial From", "Serial To", "Missing in box", "Sheets", "Issued (all days)", "Blank Returned", "Net Consumed", "Balance", "Check"].map(th).join("")}</tr>
+  ${B.map((b) => `<tr>${td("Box " + b.box_no)}${td(b.received_on)}${td(b.serial_from)}${td(b.serial_to)}${td(b.missing || "", "")}${td(b.sheets)}${td(b.issued)}${td(b.blank)}${td(b.net)}${td(b.balance)}${td(b.balance < 0 ? "Over-issued – check serials" : b.balance === 0 ? "Fully used" : "OK")}</tr>`).join("")}
+  <tr class="tot"><td colspan="5">Total (${B.length} boxes)</td>${["sheets", "issued", "blank", "net", "balance"].map((k) => td(sum(B.map((b) => b[k])))).join("")}<td></td></tr></table>`;
 }
 
 function _sumForwarding(A) {
@@ -270,7 +271,7 @@ function _sumForwarding(A) {
   <tr class="tot"><td colspan="7">Total</td>${["total", "absent", "present", "umc", "received"].map((k) => td(sum(rows.map((r) => r[k])))).join("")}</tr></table>
   ${sig("Forwarded by (Centre Superintendent)", "Received by", "Date")}`;
 }
-export const sumForwarding = perShift(_sumForwarding);
+export const sumForwarding = _sumForwarding;   // Summary (all days): both shifts together
 
 function _sumAbsentees(A) {
   const rows = A.models.flatMap((m) => SH(A).flatMap((sh) => m.shifts[sh].abs.map((a) => ({ date: m.date, ...a }))));
@@ -278,7 +279,7 @@ function _sumAbsentees(A) {
   <table><tr>${["S. No.", "Date", "Shift", "Type", "Enrollment No.", "Student Name", "Programme", "Course Code", "Room", "OMR Serial (UFM)", "Remarks"].map(th).join("")}</tr>
   ${rows.map((a, i) => `<tr>${td(i + 1)}${td(a.date)}${td(a.shift)}${td(a.type)}${td(a.enrollment)}${td(a.student_name, "")}${td(a.program, "")}${td(a.course_code)}${td(a.room)}${td(a.type === "UFM" ? ufmTxt(a) : "")}${td(a.remarks, "")}</tr>`).join("")}</table>`;
 }
-export const sumAbsentees = perShift(_sumAbsentees);
+export const sumAbsentees = _sumAbsentees;   // Summary (all days): both shifts together
 
 function _sumDuties(A) {
   const map = {};
@@ -292,7 +293,7 @@ function _sumDuties(A) {
   <table><tr>${["S. No.", "Emp Code", "Invigilator Name", "Department", "Morning duties", "Evening duties", "Total duties", "Dates"].map(th).join("")}</tr>
   ${rows.map((r, i) => `<tr>${td(i + 1)}${td(r.code)}${td(r.name, "")}${td(r.dept, "")}${td(r.M)}${td(r.E)}${td(r.M + r.E)}${td(r.dates.join(", "), "")}</tr>`).join("")}</table>`;
 }
-export const sumDuties = perShift(_sumDuties);
+export const sumDuties = _sumDuties;   // Summary (all days): both shifts together
 
 // course code → programme → Regular / Back: answer sheets received, all rooms added together
 export function courseWise(c) {

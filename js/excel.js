@@ -1,5 +1,6 @@
 // AUPB2 – Excel day workbook: export (fill the template's yellow cells) and import (read an offline-filled workbook)
-import { SHIFTS, SHIFT_TIME, inRange, locateStudent, matchSeating } from "./calc.js?v=18122026";   // inRange: Regular / Back of each student
+import { parseList } from "./serials.js?v=18122026b";
+import { SHIFTS, SHIFT_TIME, inRange, locateStudent, matchSeating } from "./calc.js?v=18122026b";   // inRange: Regular / Back of each student
 
 const TEMPLATE = "AUPB2_Day_Workbook.xlsx";
 const NROOM = 15, NQP = 50;
@@ -114,7 +115,7 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
   clr("ABS", ["B", "C", "D", "I", "K", "M", "N"], 5, 204);
   clr("Rooms", ["B", "C", "D", "E", "F", "G"], 5, 34);
   clr("Staff", ["A", "B", "C", "D", "E"], 5, 365);
-  clr("Boxes", ["B", "C", "D", "E", "H"], 5, 104);
+  clr("Boxes", ["B", "C", "D", "E", "H", "I"], 5, 104);
 
   // ---- master sheets
   ed("Rooms").set("C2", c.s.centreName); ed("Rooms").set("C3", c.s.block);
@@ -132,6 +133,9 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
   c.d.boxes.slice(0, 100).forEach((b, i) => { const row = 5 + i; const R = ed("Boxes");
     R.set("B" + row, Number(b.box_no)); R.set("C" + row, excelDate(b.received_on)); R.set("D" + row, b.serial_from ? Number(b.serial_from) : null);
     R.set("E" + row, b.serial_to ? Number(b.serial_to) : null); R.set("H" + row, b.remarks || null); });
+  // missing sheets (not found when a box was opened): one serial per row in column I of the Boxes sheet
+  const missN = []; for (const b of c.d.boxes) for (const iv of parseList(b.missing).intervals) for (let n = iv.from; n <= iv.to && missN.length < 100; n++) missN.push(n);
+  missN.forEach((n, i) => ed("Boxes").set("I" + (5 + i), n));
 
   // ---- QP
   ed("QP").set("C3", c.date);
@@ -285,6 +289,10 @@ export async function readDayWorkbook(file, c, students) {
     const no = numv(val("Boxes", "B" + r)); const from = numv(val("Boxes", "D" + r)); if (!no || !from) continue;
     let rec = val("Boxes", "C" + r); if (typeof rec === "number") rec = new Date(Math.round((rec - 25569) * 86400000)).toISOString().slice(0, 10); else if (rec) { const m = String(rec).match(/(\d{1,2})[./-](\d{1,2})[./-](\d{4})/); rec = m ? `${m[3]}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}` : null; }
     out.boxes.push({ box_no: no, received_on: rec || null, serial_from: from, serial_to: numv(val("Boxes", "E" + r)) || from + 249, remarks: str(val("Boxes", "H" + r)) || null });
+  }
+  if (wb.Sheets.Boxes) for (let r = 5; r <= 104; r++) {   // missing sheets (column I) → the box they belong to
+    const n = numv(val("Boxes", "I" + r)); if (!n) continue; const b = out.boxes.find((x) => n >= x.serial_from && n <= x.serial_to);
+    if (b) b.missing = b.missing ? b.missing + ", " + n : String(n); else warn.push(`Boxes sheet: missing serial ${n} is not inside any box.`);
   }
   for (const sh of SHIFTS) {
     const rooms = roomsOf[sh];

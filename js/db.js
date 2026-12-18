@@ -1,4 +1,4 @@
-import { offlineDB } from "./offline.js?v=18122026";
+import { offlineDB } from "./offline.js?v=18122026b";
 // AUPB2 – data layer. Same API for Supabase (real use) and an in-browser demo store (testing / training).
 export const USER_DOMAIN = "aupb2.example.com";
 export const TABLES = ["app_settings", "profiles", "rooms", "staff", "courses", "students", "days", "allocations", "invigilations",
@@ -38,12 +38,12 @@ function supabaseDB(cfg) {
   let profile = null;
   const chk = ({ data, error }) => { if (error) throw new Error(nice(error)); return data; };
   // columns added in later versions: if the database has not been updated yet (setup.sql not run again), save without them
-  const NEWCOLS = ["exam_type"]; const missing = new Set();
+  const NEWCOLS = ["exam_type", "missing"]; const missing = new Set();
   const strip = (rows) => (missing.size ? [].concat(rows).map((r) => { const x = { ...r }; missing.forEach((c) => delete x[c]); return x; }) : rows);
   const colErr = (error) => error && NEWCOLS.find((c) => String(error.message || "").includes(`'${c}'`) || String(error.message || "").includes(`"${c}"`));
   const run = async (make, rows) => {
     let res = await make(strip(rows)); const c = colErr(res.error);
-    if (c) { missing.add(c); console.warn(`Column ${c} is missing – run supabase/update_17-12-2026.sql`); res = await make(strip(rows)); }
+    if (c) { missing.add(c); console.warn(`Column ${c} is missing – run supabase/update_18-12-2026.sql`); res = await make(strip(rows)); }
     return chk(res);
   };
   const applyMatch = (q, match) => { for (const [k, v] of Object.entries(match || {})) q = Array.isArray(v) ? q.in(k, v) : q.eq(k, v); return q; };

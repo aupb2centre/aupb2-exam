@@ -1,6 +1,6 @@
 // AUPB2 – keeps the website on this computer so it opens without internet.
 // Network first (so a new version on GitHub is used at once); the saved copy only when there is no internet.
-const CACHE = "aupb2-app-v3";
+const CACHE = "aupb2-app-v4";
 const FILES = ["./", "index.html", "config.js", "css/app.css", "AUPB2_Day_Workbook.xlsx",
   "js/app.js", "js/db.js", "js/offline.js", "js/calc.js", "js/serials.js", "js/pdfparse.js", "js/reports.js", "js/excel.js",
   "js/vendor/supabase.js", "js/vendor/xlsx.full.min.js", "js/vendor/jszip.min.js", "js/vendor/pdf.min.mjs", "js/vendor/pdf.worker.min.mjs"];

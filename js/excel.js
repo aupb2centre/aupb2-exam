@@ -1,5 +1,5 @@
 // AUPB2 – Excel day workbook: export (fill the template's yellow cells) and import (read an offline-filled workbook)
-import { SHIFTS, SHIFT_TIME, inRange, locateStudent, matchSeating } from "./calc.js";   // inRange: Regular / Back of each student
+import { SHIFTS, SHIFT_TIME, inRange, locateStudent, matchSeating } from "./calc.js?v=18122026";   // inRange: Regular / Back of each student
 
 const TEMPLATE = "AUPB2_Day_Workbook.xlsx";
 const NROOM = 15, NQP = 50;
@@ -367,7 +367,9 @@ export async function readDayWorkbook(file, c, students) {
       student_name: str(val("ABS", "E" + r)) || (ws && ws.name) || (ds && ds.name) || "",
       course_code: course || (row ? row.course_code : ""), room: room0 || (row ? row.room : ""),
       program: row && (!room0 || row.room === room0) ? row.program || "" : info.program || "",
-      exam_type: typeHint ? (back ? "Back Paper" : "Regular") : row ? row.exam_type || "Regular" : "Regular",
+      // Regular / Back: as in the workbook – unless the seating plan has no row of that kind for this room and course (then the row's own)
+      exam_type: row && !(allocs.some((a) => a.room === row.room && a.course_code === row.course_code && /back/i.test(a.exam_type || "") === back))
+        ? row.exam_type || "Regular" : typeHint ? (back ? "Back Paper" : "Regular") : row ? row.exam_type || "Regular" : "Regular",
       omr_serial: str(val("ABS", "M" + r)) || null, new_serial: str(val("ABS", "N" + r)) || null, remarks: str(val("ABS", "K" + r)) || null });
   }
   return out;

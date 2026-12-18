@@ -1,11 +1,12 @@
 // AUPB2 Exam Centre – main application
-import { createDB, niceError } from "./db.js";
-import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent, matchSeating, inRange, subtractIv, absExamType } from "./calc.js";
-import { parseList, seriesTo, boxOf } from "./serials.js";
-import { pdfPages, parseSeating, parseInvigilation, filterOurs, roomKey, floorKey } from "./pdfparse.js";
-import * as R from "./reports.js";
-import { exportDayWorkbook, readDayWorkbook } from "./excel.js";
+import { createDB, niceError } from "./db.js?v=18122026";
+import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent, matchSeating, inRange, subtractIv, absExamType } from "./calc.js?v=18122026";
+import { parseList, seriesTo, boxOf } from "./serials.js?v=18122026";
+import { pdfPages, parseSeating, parseInvigilation, filterOurs, roomKey, floorKey } from "./pdfparse.js?v=18122026";
+import * as R from "./reports.js?v=18122026";
+import { exportDayWorkbook, readDayWorkbook } from "./excel.js?v=18122026";
 
+export const APP_VERSION = "18.12.2026";   // shown at the top – tells which version the browser is running
 const db = createDB(window.AUPB2_CONFIG);
 const A = { user: null, settings: {}, rooms: [], staff: [], boxes: [], days: [], dsDates: [], date: null, day: null, d: null,
   model: null, view: "dashboard", allIssue: [], pdf: [], students: null, stab: "centre", users: null, busy: false };
@@ -95,7 +96,7 @@ function render() {
     <select class="mnav" data-act="mnav">${NAV.filter((n) => n[2]()).map((n) => `<option value="${n[0]}" ${A.view === n[0] ? "selected" : ""}>${n[1]}</option>`).join("")}</select>
     <span id="netstat"></span>
     <span class="sp"></span>
-    <span class="who">${esc(A.user.full_name || A.user.username)} · ${ROLE_NAME[A.user.role]}</span>
+    <span class="who">${esc(A.user.full_name || A.user.username)} · ${ROLE_NAME[A.user.role]} · <span title="software version">v${APP_VERSION}</span></span>
     <button class="small" data-act="logout">Sign out</button>
   </div>
   <div class="wrap">
@@ -112,7 +113,7 @@ const lockBanner = () => (locked() ? `<div class="banner lock">This day is <b>lo
 // ---------------------------------------------------------------- login
 function renderLogin() {
   $app.innerHTML = `<div class="login">
-    <h1>${esc(A.settings.centreName || "AUPB2")} Exam Centre</h1><p>Sign in to continue</p>
+    <h1>${esc(A.settings.centreName || "AUPB2")} Exam Centre</h1><p>Sign in to continue</p><p class="help" style="margin-top:-6px">Version ${APP_VERSION}</p>
     ${db.mode === "demo" ? '<div class="demo-note"><b>Demo mode</b> – data stays in this browser only. Users: <b>admin</b>, <b>deputy</b>, <b>qp</b>, <b>as</b> – password <b>demo</b>.</div>' : ""}
     <form data-form="login"><label>Username</label><input name="u" autocomplete="username" required autofocus>
     <label>Password</label><input name="p" type="password" autocomplete="current-password" required>
@@ -274,7 +275,7 @@ function vQP() {
     if (!S.codes.length) return `<h3>${SHIFT_NAME[sh]}</h3><p class="muted">No seating plan loaded for this shift.</p>`;
     const T = S.totals;
     return `<h3>${SHIFT_NAME[sh]} – ${SHIFT_TIME[sh]}</h3><div class="tw"><table class="t"><tr><th>Course</th><th>Course name</th><th>Students in rooms</th><th>Rooms</th>
-      <th>QP received from COE</th><th>QP received back</th><th>Paper ID</th><th>Remarks</th><th>Unused</th><th>Sent with ans. sheets (max 5)</th><th>In file for COE (max 2)</th><th>Submitted to COE</th><th>Status</th></tr>
+      <th>QP received from COE</th><th>QP received back</th><th>Paper ID</th><th>Remarks</th><th>Unused</th><th>Sent with ans. sheets (max 5)</th><th>In file for COE (max 4)</th><th>Submitted to COE</th><th>Status</th></tr>
       ${S.qp.map((q) => { const k = esc(JSON.stringify({ date: A.date, shift: sh, course_code: q.code }));
         return `<tr><td><b>${esc(q.code)}</b></td><td>${esc(q.name)}</td><td class="n">${q.atCentre}</td><td class="help">${Object.entries(q.rooms).map(([r, n]) => `${esc(r)}: ${n}`).join(", ")}</td>
         <td><input class="num" type="number" min="0" data-t="qp_entries" data-k="${k}" data-f="received" data-num value="${v(q.received)}" ${dis(ok)}></td>
@@ -285,7 +286,7 @@ function vQP() {
       <tr class="tot"><td colspan="2">Total</td><td class="n">${T.atCentre}</td><td></td><td class="n">${T.received}</td><td class="n">${T.back}</td><td></td><td></td>
       <td class="n">${T.unused}</td><td class="n">${T.sent}</td><td class="n">${T.file}</td><td class="n">${T.submitted}</td><td></td></tr></table></div>`;
   };
-  return `<h2>Question Papers – ${esc(A.date)}</h2><p class="sub">Type the yellow cells. Sent with answer sheets (max 5) and in file for COE (max 2) are calculated and reduced automatically when fewer copies are left.</p>${lockBanner()}${SHIFTS.map(tbl).join("")}`;
+  return `<h2>Question Papers – ${esc(A.date)}</h2><p class="sub">Type the yellow cells. Sent with answer sheets (max 5) and in file for COE (max 4) are calculated and reduced automatically when fewer copies are left.</p>${lockBanner()}${SHIFTS.map(tbl).join("")}`;
 }
 
 // ---------------------------------------------------------------- answer sheets

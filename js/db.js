@@ -1,4 +1,4 @@
-import { offlineDB } from "./offline.js";
+import { offlineDB } from "./offline.js?v=18122026";
 // AUPB2 – data layer. Same API for Supabase (real use) and an in-browser demo store (testing / training).
 export const USER_DOMAIN = "aupb2.example.com";
 export const TABLES = ["app_settings", "profiles", "rooms", "staff", "courses", "students", "days", "allocations", "invigilations",

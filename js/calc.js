@@ -1,5 +1,5 @@
 // AUPB2 – all calculations for one exam day (both shifts). Pure functions: easy to test.
-import { parseList, seriesTo, boxesText, overlapLen } from "./serials.js";
+import { parseList, seriesTo, boxesText, overlapLen } from "./serials.js?v=18122026";
 
 export const SHIFTS = ["M", "E"];
 export const SHIFT_NAME = { M: "Morning", E: "Evening" };
@@ -129,7 +129,7 @@ export function buildDay(d) {
       if (received !== null) {
         r.unused = received - atCentre;
         const avail = Math.max(0, r.unused + (back || 0));
-        r.sent = Math.min(5, avail); r.file = Math.min(2, Math.max(0, avail - r.sent)); r.submitted = avail - r.sent - r.file;
+        r.sent = Math.min(5, avail); r.file = Math.min(4, Math.max(0, avail - r.sent));   // 4 copies are kept in the file for COE r.submitted = avail - r.sent - r.file;
       }
       r.status = received === null ? "Enter QP received" : received < atCentre ? `QP short: ${atCentre - received}` : !r.paperId ? "Enter Paper ID" : "OK";
       if (!courseInfo[code] && Object.keys(courseInfo).length) r.status = "Not in datesheet – check code";   // only when a datesheet was imported

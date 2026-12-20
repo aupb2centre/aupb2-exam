@@ -1,5 +1,5 @@
 // AUPB2 – all calculations for one exam day (both shifts). Pure functions: easy to test.
-import { parseList, seriesTo, boxesText, overlapLen } from "./serials.js?v=18122026b";
+import { parseList, seriesTo, boxesText, overlapLen } from "./serials.js?v=20122026";
 
 export const SHIFTS = ["M", "E"];
 export const SHIFT_NAME = { M: "Morning", E: "Evening" };
@@ -129,7 +129,8 @@ export function buildDay(d) {
       if (received !== null) {
         r.unused = received - atCentre;
         const avail = Math.max(0, r.unused + (back || 0));
-        r.sent = Math.min(5, avail); r.file = Math.min(4, Math.max(0, avail - r.sent));   // 4 copies are kept in the file for COE r.submitted = avail - r.sent - r.file;
+        r.sent = Math.min(5, avail); r.file = Math.min(4, Math.max(0, avail - r.sent));   // up to 4 copies are kept in the file for COE
+        r.submitted = avail - r.sent - r.file;
       }
       r.status = received === null ? "Enter QP received" : received < atCentre ? `QP short: ${atCentre - received}` : !r.paperId ? "Enter Paper ID" : "OK";
       if (!courseInfo[code] && Object.keys(courseInfo).length) r.status = "Not in datesheet – check code";   // only when a datesheet was imported
@@ -141,8 +142,8 @@ export function buildDay(d) {
       const from = num(e.series_from), to = seriesTo(from, num(e.series_to));
       const r = { room, students: roomStudents[room] || 0, capacity: capacity[room] || 0, from, to, raw: e,
         seriesCount: 0, seriesBad: false, lists: {}, status: "", issued: [] };
-      // sheets found missing when a box was opened (Answer Sheet Boxes → Missing serial nos.) are skipped: not counted, not issued
-      const missAll = unionIv((d.boxes || []).flatMap((b) => parseList(b.missing).intervals));
+      // sheets found missing or damaged when a box was opened (Answer Sheet Boxes → Missing / Damaged serial nos.) are skipped: not counted, not issued
+      const missAll = unionIv((d.boxes || []).flatMap((b) => parseList(b.missing).intervals.concat(parseList(b.damaged).intervals)));
       r.missingInSeries = { intervals: [], count: 0 };
       if (from && to) { if (to >= from) { const mi = intersectIv([{ from, to }], missAll); r.missingInSeries = { intervals: mi, count: cnt(mi) };
         r.seriesCount = to - from + 1 - cnt(mi); subtractIv([{ from, to }], mi).forEach((iv) => r.issued.push({ ...iv, kind: "series" })); } else r.seriesBad = true; }
@@ -166,7 +167,7 @@ export function buildDay(d) {
       r.lists.replacement = withIv(r.lists.replacement, subtractIv(r.lists.replacement.intervals, reR));
       r.lists.separate.intervals.forEach((iv) => r.issued.push({ ...iv, kind: "separate" }));
       r.totalIssued = r.seriesCount + r.lists.separate.count;
-      r.seriesBoxes = r.seriesCount ? boxesText([{ from, to }], d.boxes) + (r.missingInSeries.count ? ` · missing in box (skipped): ${r.missingInSeries.intervals.map((iv) => (iv.from === iv.to ? iv.from : iv.from + "-" + iv.to)).join(", ")}` : "") : "";
+      r.seriesBoxes = r.seriesCount ? boxesText([{ from, to }], d.boxes) + (r.missingInSeries.count ? ` · missing / damaged in box (skipped): ${r.missingInSeries.intervals.map((iv) => (iv.from === iv.to ? iv.from : iv.from + "-" + iv.to)).join(", ")}` : "") : "";
       r.separateBoxes = r.lists.separate.count ? boxesText(r.lists.separate.intervals, d.boxes) : "";
       r.reusedTo = []; r.reusedFrom = [];
       return r;   // finished after both shifts are known (re-issued blank sheets can move between rooms)

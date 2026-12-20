@@ -1,6 +1,6 @@
 // AUPB2 – Excel day workbook: export (fill the template's yellow cells) and import (read an offline-filled workbook)
-import { parseList } from "./serials.js?v=18122026b";
-import { SHIFTS, SHIFT_TIME, inRange, locateStudent, matchSeating } from "./calc.js?v=18122026b";   // inRange: Regular / Back of each student
+import { parseList } from "./serials.js?v=20122026";
+import { SHIFTS, SHIFT_TIME, inRange, locateStudent, matchSeating } from "./calc.js?v=20122026";   // inRange: Regular / Back of each student
 
 const TEMPLATE = "AUPB2_Day_Workbook.xlsx";
 const NROOM = 15, NQP = 50;
@@ -115,7 +115,7 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
   clr("ABS", ["B", "C", "D", "I", "K", "M", "N"], 5, 204);
   clr("Rooms", ["B", "C", "D", "E", "F", "G"], 5, 34);
   clr("Staff", ["A", "B", "C", "D", "E"], 5, 365);
-  clr("Boxes", ["B", "C", "D", "E", "H", "I"], 5, 104);
+  clr("Boxes", ["B", "C", "D", "E", "H", "I", "J"], 5, 104);
 
   // ---- master sheets
   ed("Rooms").set("C2", c.s.centreName); ed("Rooms").set("C3", c.s.block);
@@ -136,6 +136,9 @@ export async function buildDayWorkbook(c, students, coursesAll, templateBuf) {
   // missing sheets (not found when a box was opened): one serial per row in column I of the Boxes sheet
   const missN = []; for (const b of c.d.boxes) for (const iv of parseList(b.missing).intervals) for (let n = iv.from; n <= iv.to && missN.length < 100; n++) missN.push(n);
   missN.forEach((n, i) => ed("Boxes").set("I" + (5 + i), n));
+  // damaged when a box was opened: one serial per row in column J
+  const dmgN = []; for (const b of c.d.boxes) for (const iv of parseList(b.damaged).intervals) for (let n = iv.from; n <= iv.to && dmgN.length < 100; n++) dmgN.push(n);
+  dmgN.forEach((n, i) => ed("Boxes").set("J" + (5 + i), n));
 
   // ---- QP
   ed("QP").set("C3", c.date);
@@ -294,6 +297,10 @@ export async function readDayWorkbook(file, c, students) {
     const n = numv(val("Boxes", "I" + r)); if (!n) continue; const b = out.boxes.find((x) => n >= x.serial_from && n <= x.serial_to);
     if (b) b.missing = b.missing ? b.missing + ", " + n : String(n); else warn.push(`Boxes sheet: missing serial ${n} is not inside any box.`);
   }
+  if (wb.Sheets.Boxes) for (let r = 5; r <= 104; r++) {   // damaged on opening (column J) → the box they belong to
+    const n = numv(val("Boxes", "J" + r)); if (!n) continue; const b = out.boxes.find((x) => n >= x.serial_from && n <= x.serial_to);
+    if (b) b.damaged = b.damaged ? b.damaged + ", " + n : String(n); else warn.push(`Boxes sheet: damaged serial ${n} is not inside any box.`);
+  }
   for (const sh of SHIFTS) {
     const rooms = roomsOf[sh];
     const qpCount = {};
@@ -380,5 +387,110 @@ export async function readDayWorkbook(file, c, students) {
         ? row.exam_type || "Regular" : typeHint ? (back ? "Back Paper" : "Regular") : row ? row.exam_type || "Regular" : "Regular",
       omr_serial: str(val("ABS", "M" + r)) || null, new_serial: str(val("ABS", "N" + r)) || null, remarks: str(val("ABS", "K" + r)) || null });
   }
+  return out;
+}
+
+// ------------------------------------------------------------ SUMMARY WORKBOOK (all days) – filled straight from the software
+// The Summary workbook keeps one block of SBLOCK rows per day on its 'All Data' sheet (like pasting each day's DATA sheet),
+// and the box register on 'Box Balance' (B–E). Every summary sheet is built by formulas from these.
+const SBLOCK = 900, SNDAYS = 25, SR0 = 3, SNBOX = 100;
+const SDH = ["Record Type", "Date", "Shift", "Room", "Course Code", "Name / Course Name", "Program / Department", "Emp Code / Enrollment No.",
+  "N1", "N2", "N3", "N4", "N5", "N6", "N7", "N8", "N9", "N10", "N11", "T1", "T2", "T3", "T4", "T5"];
+const ivTxt = (L) => (L && L.intervals ? L.intervals : L || []).map((x) => (x.from === x.to ? String(x.from) : `${x.from}-${x.to}`)).join(", ");
+const ovl = (iv, a, b) => Math.max(0, Math.min(iv.to, b) - Math.max(iv.from, a) + 1);
+// the rows of one day, exactly as the day workbook's DATA sheet gives them (columns A … X)
+export function summaryDayRows(m, boxes, staff = [], adj = null) {
+  const rows = [], n = (v) => (v === null || v === undefined || v === "" || isNaN(Number(v)) ? 0 : Number(v));
+  const row = (type, o) => { const r = new Array(24).fill(""); r[0] = type; r[1] = m.date; for (const [k, v] of Object.entries(o)) r[k - 1] = v === null || v === undefined ? "" : v; rows.push(r); };
+  for (const sh of SHIFTS) for (const q of m.shifts[sh].qp)      // question papers
+    row("QP", { 3: sh, 5: q.code, 6: q.name || "", 9: n(q.atCentre), 10: n(q.received), 11: n(q.issued), 12: n(q.unused), 13: n(q.back), 14: n(q.sent), 15: n(q.file), 16: n(q.submitted), 17: n(q.strength ?? q.atCentre), 20: q.paperId || "", 21: q.remarks || "" });
+  for (const sh of SHIFTS) for (const r of m.shifts[sh].as) {    // answer sheets, room-wise
+    const L = r.lists; if (!(r.totalIssued + L.replacement.count + L.ufm.count + r.students > 0)) continue;
+    row("AS", { 3: sh, 4: r.room, 9: n(r.students), 10: n(r.from), 11: n(r.to), 12: n(r.seriesCount), 13: L.separate.count, 14: r.totalIssued, 15: L.blank.count, 16: L.damaged.count,
+      17: L.replacement.count, 18: L.ufm.count, 19: n(r.net), 20: ivTxt(L.separate), 21: ivTxt(L.blankAll || L.blank), 22: ivTxt(L.damaged), 23: ivTxt(L.replacementGiven || L.replacement), 24: ivTxt(L.ufmGiven || L.ufm) });
+  }
+  for (const sh of SHIFTS) for (const [room, list] of Object.entries(m.shifts[sh].inv)) for (const x of list) {   // invigilators
+    const st = x.staff || staff.find((s) => s.code === x.staff_code) || {}; const name = st.name || x.staff_name || ""; if (!name && !x.staff_code) continue;
+    row("INV", { 3: sh, 4: room, 6: name, 7: st.department || "", 8: x.staff_code ? String(x.staff_code) : name });
+  }
+  for (const sh of SHIFTS) for (const g of m.shifts[sh].recv)    // receiving: room × course × programme × Regular / Back
+    row("RCV", { 3: sh, 4: g.room, 5: g.course, 6: g.type || "Regular", 7: g.program || "", 9: g.total, 10: g.absent, 11: g.present, 12: g.umc, 13: n(g.received), 14: n(g.extra) });
+  for (const sh of SHIFTS) for (const a of m.shifts[sh].abs) {   // absentees and UFM
+    const cn = (m.shifts[sh].qp.find((q) => q.code === a.course_code) || {}).name || "";
+    row("ABS", { 3: a.shift, 4: a.room || "", 5: a.course_code || "", 6: a.student_name || "", 7: a.program || "", 8: String(a.enrollment || ""), 20: a.type || "", 21: cn, 22: a.omr_serial || "", 23: a.remarks || "", 24: a.new_serial || "" });
+  }
+  for (const sh of SHIFTS) {                                       // session totals (daily consumption)
+    const S = m.shifts[sh], as = S.as, g = (f) => as.reduce((s, r) => s + (Number(f(r)) || 0), 0);
+    const issued = g((r) => r.totalIssued + r.lists.replacement.count + r.lists.ufm.count);
+    if (!(S.totals.atCentre + issued > 0)) continue;
+    row("SESSION", { 3: sh, 9: S.totals.atCentre, 10: issued, 11: g((r) => r.net), 12: g((r) => r.lists.blank.count), 13: g((r) => r.lists.damaged.count), 14: g((r) => r.lists.ufm.count),
+      15: g((r) => r.lists.replacement.count), 16: S.abs.filter((a) => a.type === "Absent").length, 17: S.abs.filter((a) => a.type === "UFM").length });
+  }
+  // boxes: sheets issued from each box today, blank sheets of the box returned today, missing / damaged on opening
+  const { iss, blk } = adj || dayIssBlk(m);
+  for (const b of boxes) {
+    const f = Number(b.serial_from), t = Number(b.serial_to); if (!b.box_no || !f || !t) continue;
+    const i = iss.reduce((s, iv) => s + ovl(iv, f, t), 0), k = blk.reduce((s, iv) => s + ovl(iv, f, t), 0);
+    const mis = parseList(b.missing).intervals.reduce((s, iv) => s + ovl(iv, f, t), 0), dmg = parseList(b.damaged).intervals.reduce((s, iv) => s + ovl(iv, f, t), 0);
+    if (i + k + mis + dmg > 0) row("BOX", { 9: Number(b.box_no), 10: i, 11: k, 12: f, 13: t, 14: mis, 15: dmg });
+  }
+  return rows;
+}
+// sheets issued / returned blank on one day (all rooms, both shifts)
+function dayIssBlk(m) {
+  const iss = [], blk = [];
+  for (const sh of SHIFTS) for (const r of m.shifts[sh].as) { r.issued.forEach((iv) => iss.push({ from: iv.from, to: iv.to })); r.lists.blank.intervals.forEach((iv) => blk.push({ from: iv.from, to: iv.to })); }
+  return { iss, blk };
+}
+// a blank sheet returned on one day and issued again on a later day is counted once (as in the software's Box Balance):
+// it is not "returned" on the first day and not "issued" again on the later day
+const cutIv = (list, cut) => list.flatMap((iv) => { let parts = [iv]; for (const c of cut) parts = parts.flatMap((p) => (c.to < p.from || c.from > p.to ? [p] : [p.from < c.from ? { from: p.from, to: c.from - 1 } : null, p.to > c.to ? { from: c.to + 1, to: p.to } : null].filter(Boolean))); return parts; });
+const andIv = (a, b) => a.flatMap((x) => b.map((y) => ({ from: Math.max(x.from, y.from), to: Math.min(x.to, y.to) })).filter((z) => z.from <= z.to));
+function crossDayAdj(models) {
+  const raw = models.map(dayIssBlk);
+  return raw.map((d, k) => {
+    const earlierBlk = raw.slice(0, k).flatMap((x) => x.blk), laterIss = raw.slice(k + 1).flatMap((x) => x.iss);
+    return { iss: cutIv(d.iss, andIv(d.iss, earlierBlk)), blk: cutIv(d.blk, andIv(d.blk, laterIss)) };
+  });
+}
+export async function buildSummaryWorkbook(all, templateBuf, staff = []) {
+  const JSZip = window.JSZip; const zip = await JSZip.loadAsync(templateBuf);
+  const files = {}; for (const nm of ["xl/workbook.xml", "xl/_rels/workbook.xml.rels"]) files[nm] = await zip.file(nm).async("string");
+  const P = sheetPaths(files); const warn = [];
+  if (!P["All Data"] || !P["Box Balance"]) throw new Error("This is not the Summary workbook template (sheet 'All Data' or 'Box Balance' is missing).");
+  const adj = crossDayAdj(all.models);
+  const days = all.models.map((m, k) => ({ m, rows: summaryDayRows(m, all.boxes || [], staff, adj[k]) })).filter((d) => d.rows.some((r) => r[0] !== "BOX"));
+  if (days.length > SNDAYS) warn.push(`Only the first ${SNDAYS} exam days fit in the Summary workbook – ${days.length - SNDAYS} later day(s) are left out.`);
+  const E = new Map();
+  days.slice(0, SNDAYS).forEach((d, i) => {
+    const st = SR0 + i * SBLOCK;                       // the block of this day: title, headings, then the data rows
+    E.set("A" + st, `DATA SHEET – ${d.m.date} (from the software)`);
+    SDH.forEach((h, j) => E.set(colName(j + 1) + (st + 1), h));
+    if (d.rows.length > SBLOCK - 2) warn.push(`${d.m.date}: ${d.rows.length} records – only ${SBLOCK - 2} fit in the day's block.`);
+    d.rows.slice(0, SBLOCK - 2).forEach((r, k) => r.forEach((v, j) => { if (v !== "" && v !== null) E.set(colName(j + 1) + (st + 2 + k), v); }));
+  });
+  zip.file(P["All Data"], editSheet(await zip.file(P["All Data"]).async("string"), E));
+  // box register (yellow cells B–E of Box Balance)
+  const B = (all.boxes || []).filter((b) => b.box_no).slice().sort((a, b) => a.box_no - b.box_no);
+  if (B.length > SNBOX) warn.push(`Only ${SNBOX} boxes fit on the Box Balance sheet.`);
+  const EB = new Map(); B.slice(0, SNBOX).forEach((b, i) => { const r = 6 + i;
+    EB.set("B" + r, Number(b.box_no)); EB.set("C" + r, excelDate(b.received_on)); EB.set("D" + r, Number(b.serial_from) || null); EB.set("E" + r, Number(b.serial_to) || null); });
+  zip.file(P["Box Balance"], editSheet(await zip.file(P["Box Balance"]).async("string"), EB));
+  // centre and examination names in the titles
+  const centre = (all.s && all.s.centreName) || "", exam = (all.s && all.s.examName) || "";
+  const swap = (x) => { let y = x; for (const [a, b] of [["{{CENTRE}}", centre], ["{{EXAM}}", exam]]) if (b) y = y.split(xesc(a)).join(xesc(b)).split(a).join(xesc(b)); return y; };
+  for (const nm of Object.keys(zip.files)) if (/^xl\/(sharedStrings\.xml|worksheets\/sheet\d+\.xml)$/.test(nm) && nm !== P["All Data"]) zip.file(nm, swap(await zip.file(nm).async("string")));
+  let wbx = files["xl/workbook.xml"];
+  wbx = /<calcPr[^>]*fullCalcOnLoad/.test(wbx) ? wbx : /<calcPr/.test(wbx) ? wbx.replace(/<calcPr([^>]*?)\/?>/, '<calcPr$1 fullCalcOnLoad="1"/>') : wbx.replace("</workbook>", '<calcPr calcId="191029" fullCalcOnLoad="1"/></workbook>');
+  zip.file("xl/workbook.xml", wbx);
+  const blob = await zip.generateAsync({ type: "blob", compression: "DEFLATE", mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" });
+  return { blob, warn, days: Math.min(days.length, SNDAYS) };
+}
+export async function exportSummaryWorkbook(all, staff, template, fileName) {
+  const res = await fetch(template, { cache: "no-cache" });
+  if (!res.ok) throw new Error(`The Summary template (${template}) is missing from the website folder.`);
+  const out = await buildSummaryWorkbook(all, await res.arrayBuffer(), staff);
+  const a = document.createElement("a"); a.href = URL.createObjectURL(out.blob); a.download = fileName; document.body.appendChild(a); a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 2000);
   return out;
 }

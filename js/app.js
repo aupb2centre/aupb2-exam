@@ -1,12 +1,12 @@
 // AUPB2 Exam Centre – main application
-import { createDB, niceError } from "./db.js?v=18122026b";
-import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent, matchSeating, inRange, subtractIv, absExamType } from "./calc.js?v=18122026b";
-import { parseList, seriesTo, boxOf } from "./serials.js?v=18122026b";
-import { pdfPages, parseSeating, parseInvigilation, filterOurs, roomKey, floorKey } from "./pdfparse.js?v=18122026b";
-import * as R from "./reports.js?v=18122026b";
-import { exportDayWorkbook, readDayWorkbook } from "./excel.js?v=18122026b";
+import { createDB, niceError } from "./db.js?v=20122026";
+import { buildDay, pending, SHIFTS, SHIFT_NAME, SHIFT_TIME, locateStudent, matchSeating, inRange, subtractIv, absExamType } from "./calc.js?v=20122026";
+import { parseList, seriesTo, boxOf } from "./serials.js?v=20122026";
+import { pdfPages, parseSeating, parseInvigilation, filterOurs, roomKey, floorKey } from "./pdfparse.js?v=20122026";
+import * as R from "./reports.js?v=20122026";
+import { exportDayWorkbook, readDayWorkbook, exportSummaryWorkbook } from "./excel.js?v=20122026";
 
-export const APP_VERSION = "18.12.2026-b";   // shown at the top – tells which version the browser is running
+export const APP_VERSION = "20.12.2026";   // shown at the top – tells which version the browser is running
 const db = createDB(window.AUPB2_CONFIG);
 const A = { user: null, settings: {}, rooms: [], staff: [], boxes: [], days: [], dsDates: [], date: null, day: null, d: null,
   model: null, view: "dashboard", allIssue: [], pdf: [], students: null, stab: "centre", users: null, busy: false };
@@ -308,8 +308,8 @@ function nextFreeSerial() {
   }
   return null;
 }
-// sheets found missing when the boxes were opened (Answer Sheet Boxes → Missing serial nos.)
-function missingIv() { return A.boxes.flatMap((b) => parseList(b.missing).intervals).sort((x, y) => x.from - y.from); }
+// sheets found missing or damaged when the boxes were opened (Answer Sheet Boxes → Missing / Damaged serial nos.) – never issued
+function missingIv() { return A.boxes.flatMap((b) => parseList(b.missing).intervals.concat(parseList(b.damaged).intervals)).sort((x, y) => x.from - y.from); }
 // "To" for n sheets from "from", skipping missing serials
 function seriesEnd(from, n) { let to = from + n - 1; const miss = missingIv();
   for (let g = 0; g < 1000; g++) { const m = miss.reduce((a, iv) => a + Math.max(0, Math.min(iv.to, to) - Math.max(iv.from, from) + 1), 0); if (to - from + 1 - m >= n) break; to++; }
@@ -462,23 +462,26 @@ function boxUsage() {
   const ov = (b, list) => list.reduce((a, iv) => a + Math.max(0, Math.min(iv.to, b.serial_to) - Math.max(iv.from, b.serial_from) + 1), 0);
   return A.boxes.map((b) => { const range = b.serial_from && b.serial_to ? b.serial_to - b.serial_from + 1 : 0; const i = ov(b, iss), bl = ov(b, back);
     const mis = b.serial_from && b.serial_to ? ov(b, uni(parseList(b.missing).intervals)) : 0; const n = range - mis;
-    return { ...b, range, missingCount: mis, sheets: n, issued: i, blank: bl, net: i - bl, balance: n - i + bl }; });
+    // damaged when the box was opened: in the box but not usable (deposited with the damaged sheets)
+    const dmg = b.serial_from && b.serial_to ? ov(b, subtractIv(uni(parseList(b.damaged).intervals), uni(parseList(b.missing).intervals))) : 0;
+    return { ...b, range, missingCount: mis, damagedCount: dmg, sheets: n, issued: i, blank: bl, net: i - bl, balance: n - dmg - i + bl }; });
 }
 function vBoxes() {
   const ok = canAS();
   const U = boxUsage();
-  return `<h2>Answer Sheet Boxes</h2><p class="sub">One row per box received. Used on all days for box numbers and the next unused serial. If a sheet is not found when a box is opened, type its serial number under <b>Missing serial nos.</b>: the box then counts one sheet less, Suggest skips it, and a room series that includes it counts one sheet less.</p>
-   <div class="tw"><table class="t"><tr><th>Box no.</th><th>Date received</th><th>Serial from</th><th>Serial to</th><th>Missing serial nos.<div class="help" style="font-weight:normal">sheets not found in the box</div></th><th>Sheets</th><th>Issued (all days)</th><th>Blank returned</th><th>Balance</th><th>Remarks</th><th></th></tr>
+  return `<h2>Answer Sheet Boxes</h2><p class="sub">One row per box received. Used on all days for box numbers and the next unused serial. If a sheet is not found when a box is opened, type its serial number under <b>Missing serial nos.</b>; if a sheet is found <b>damaged</b> before it is given to an invigilator, type it under <b>Damaged serial nos.</b> Either way the sheet is never issued: Suggest skips it and a room series that includes it counts one sheet less (give the room one sheet more). A missing sheet reduces the box's sheets; a damaged one stays in the damaged stock for COE.</p>
+   <div class="tw"><table class="t"><tr><th>Box no.</th><th>Date received</th><th>Serial from</th><th>Serial to</th><th>Missing serial nos.<div class="help" style="font-weight:normal">sheets not found in the box</div></th><th>Damaged serial nos.<div class="help" style="font-weight:normal">found damaged on opening</div></th><th>Sheets</th><th>Issued (all days)</th><th>Blank returned</th><th>Balance</th><th>Remarks</th><th></th></tr>
    ${U.map((b) => { const k = esc(JSON.stringify({ box_no: b.box_no }));
      return `<tr><td><b>Box ${b.box_no}</b></td><td><input type="date" data-t="boxes" data-k="${k}" data-f="received_on" value="${v(b.received_on)}" ${ok ? "" : "disabled"}></td>
      <td><input class="ser" type="number" data-t="boxes" data-k="${k}" data-f="serial_from" data-num value="${v(b.serial_from)}" ${ok ? "" : "disabled"}></td>
      <td><input class="ser" type="number" data-t="boxes" data-k="${k}" data-f="serial_to" data-num value="${v(b.serial_to)}" ${ok ? "" : "disabled"}></td>
      <td><input class="ser" title="Serial numbers not found in this box, e.g. 47260034723 or 47260034723, 47260034730-731" data-t="boxes" data-k="${k}" data-f="missing" value="${esc(b.missing)}" ${ok ? "" : "disabled"}>${b.missingCount ? `<div class="help">${b.missingCount} missing</div>` : ""}</td>
+     <td><input class="ser" title="Serial numbers found damaged when the box was opened (before issue), e.g. 47260034725" data-t="boxes" data-k="${k}" data-f="damaged" value="${esc(b.damaged)}" ${ok ? "" : "disabled"}>${b.damagedCount ? `<div class="help">${b.damagedCount} damaged</div>` : ""}</td>
      <td class="n">${b.sheets}${b.range && b.range !== Number(A.settings.boxSize) ? ` <span class="st warn">range not ${A.settings.boxSize}</span>` : b.missingCount ? ` <span class="help">(${b.range} − ${b.missingCount} missing)</span>` : ""}</td>
-     <td class="n">${b.issued}</td><td class="n">${b.blank}</td><td class="n">${b.balance < 0 ? `<span class="st bad">${b.balance} over-issued</span>` : b.balance}</td>
+     <td class="n">${b.issued}</td><td class="n">${b.blank}</td><td class="n">${b.balance < 0 ? `<span class="st bad">${b.balance} over-issued</span>` : b.balance}${b.damagedCount ? ` <span class="help">(+ ${b.damagedCount} damaged)</span>` : ""}</td>
      <td><input data-t="boxes" data-k="${k}" data-f="remarks" value="${esc(b.remarks)}" ${ok ? "" : "disabled"}></td>
      <td><button class="small sec" data-act="delbox" data-box="${b.box_no}" ${ok ? "" : "disabled"}>✕</button></td></tr>`; }).join("")}
-   <tr class="tot"><td colspan="5">Total (${U.length} boxes)</td><td class="n">${U.reduce((a, b) => a + b.sheets, 0)}</td><td class="n">${U.reduce((a, b) => a + b.issued, 0)}</td>
+   <tr class="tot"><td colspan="6">Total (${U.length} boxes)</td><td class="n">${U.reduce((a, b) => a + b.sheets, 0)}</td><td class="n">${U.reduce((a, b) => a + b.issued, 0)}</td>
    <td class="n">${U.reduce((a, b) => a + b.blank, 0)}</td><td class="n">${U.reduce((a, b) => a + b.balance, 0)}</td><td colspan="2"></td></tr></table></div>
    ${ok ? `<div class="card" style="margin-top:12px"><form data-form="box" class="row"><b>Add box:</b>
      <label>Box no. <input name="box_no" type="number" min="1" required style="width:80px"></label>
@@ -553,7 +556,9 @@ function vSummary() {
   return `<h2>Summary – all exam days</h2><p class="sub">Final reports built from every day entered so far.</p>
    <div class="card"><b>Question papers</b><div class="row" style="margin-top:8px">${b("s_ho", "Question Paper Handover Report (for COE)", canQP())}${b("s_qpreg", "QP Handover Register (all days)", canQP())}${b("s_qpp", "QP Performa (all days)", canQP())}</div></div>
    <div class="card"><b>Answer sheets</b><div class="row" style="margin-top:8px">${b("s_cons", "Daily Consumption of Answer-Books", canAS())}${b("s_issue", "OMR Issue Register (with cross-day check)", canAS())}${b("s_box", "Box Balance", canAS())}${b("s_fwd", "Forwarding Memo (course & program-wise)", canAS())}${b("s_abs", "Absentees & UFM (all days)", canAS())}</div></div>
-   <div class="card"><b>Invigilators</b><div class="row" style="margin-top:8px">${b("s_duty", "Invigilator Duty Summary")}</div></div>`;
+   <div class="card"><b>Invigilators</b><div class="row" style="margin-top:8px">${b("s_duty", "Invigilator Duty Summary")}</div></div>
+   ${canQP() && canAS() ? `<div class="card"><b>Summary Excel workbook</b><p class="help">The complete Summary workbook (Handover Report, QP Register &amp; Performa, OMR Consumption, Issue Register, Box Balance, Invigilator Duties, Absentees &amp; UFM, Receiving Register, Forwarding Memo) filled with <b>every exam day entered so far</b> and the box register – nothing to paste. Download it again whenever a day is added or corrected; on the last day it has all the data.</p>
+     <div class="row" style="margin-top:8px"><button data-act="sumxls">Download Summary Excel (all days)</button></div></div>` : ""}`;
 }
 
 // ---------------------------------------------------------------- track a serial number
@@ -608,8 +613,10 @@ async function doTrack(q) {
   const nums = []; for (const iv of L.intervals) for (let n = iv.from; n <= iv.to && nums.length <= 50; n++) nums.push(n);
   const serials = nums.slice(0, 50).map((n) => {
     const box = boxOf(n, boxes); const bx = boxes.find((b) => b.box_no === box);
-    const isMissing = bx && parseList(bx.missing).intervals.some((iv) => n >= iv.from && n <= iv.to);
-    // a missing sheet inside a room's From–To series is skipped there (not given, not counted)
+    const isMissing0 = bx && parseList(bx.missing).intervals.some((iv) => n >= iv.from && n <= iv.to);
+    const isBoxDmg = !isMissing0 && bx && parseList(bx.damaged).intervals.some((iv) => n >= iv.from && n <= iv.to);
+    const isMissing = isMissing0 || isBoxDmg, what = isBoxDmg ? "DAMAGED in" : "MISSING from";
+    // a missing (or damaged-in-box) sheet inside a room's From–To series is skipped there (not given, not counted)
     const skippedIn = isMissing ? recs.filter((x) => x.kind === "series" && x.ivs.some((iv) => n >= iv.from && n <= iv.to)).map((x) => `${x.r.date} ${SHIFT_NAME[x.r.shift]}, room ${x.r.room}`) : [];
     const hits = recs.filter((x) => x.ivs.some((iv) => n >= iv.from && n <= iv.to) && !(isMissing && x.kind === "series"))
       .map((x) => ({ date: x.r.date, shift: x.r.shift, room: x.r.room, kind: x.kind, entry: x.entry, inv: invOf(x.r) }))
@@ -621,7 +628,7 @@ async function doTrack(q) {
     const places = []; for (const h of hits) { const w = where(h); let pl = places.find((x) => x.w === w); if (!pl) places.push(pl = { w, date: h.date, shift: h.shift, hits: [] }); pl.hits.push(h); }
     places.sort((p1, p2) => dk(p1.date).localeCompare(dk(p2.date)) || SR[p1.shift] - SR[p2.shift]);
     let verdict;
-    if (!hits.length) verdict = isMissing ? `Missing – not found in Box ${box} when it was opened (recorded under Answer Sheet Boxes${bx.remarks ? ": " + bx.remarks : ""}).${skippedIn.length ? ` It lies inside the series of ${skippedIn.join(" and ")} and is skipped there (not counted as issued).` : ""}` : box != null ? `Not issued yet – still in Box ${box}.` : "Not found anywhere – not issued and not in the box register.";
+    if (!hits.length) verdict = isMissing ? `${isBoxDmg ? `Damaged – found damaged in Box ${box} when it was opened, never issued (deposit with the damaged sheets to COE)` : `Missing – not found in Box ${box} when it was opened`} (recorded under Answer Sheet Boxes${bx.remarks ? ": " + bx.remarks : ""}).${skippedIn.length ? ` It lies inside the series of ${skippedIn.join(" and ")} and is skipped there (not counted as issued).` : ""}` : box != null ? `Not issued yet – still in Box ${box}.` : "Not found anywhere – not issued and not in the box register.";
     else {
       const parts = []; let warnUsedTwice = false, prevFree = true;
       places.forEach((pl, i) => {
@@ -638,7 +645,7 @@ async function doTrack(q) {
       if (!places.some((pl) => pl.hits.some((h) => order[h.kind] === 0))) verdict = `Shown as ${hits.map((h) => KIND[h.kind].toLowerCase()).join(" / ")} on ${places[0].w}, but not entered as issued.`;
       else verdict = parts.join("  →  ") + (warnUsedTwice ? "   ⚠ Issued again although it was not returned blank – please check the registers." : prevFree ? "  (now unused – can be issued again)" : "");
     }
-    if (isMissing && hits.length) verdict = `Recorded as MISSING from Box ${box}, but it is also entered here: ` + verdict + "  ⚠ Check: a missing sheet cannot be issued, returned or used – correct the entry or remove it from Missing serial nos.";
+    if (isMissing && hits.length) verdict = `Recorded as ${what} Box ${box}, but it is also entered here: ` + verdict + `  ⚠ Check: such a sheet cannot be issued, returned or used – correct the entry or remove it from ${isBoxDmg ? "Damaged" : "Missing"} serial nos.`;
     return { n, hits, box, boxDate: bx && bx.received_on ? bx.received_on : "", ufm, verdict };
   });
   A.track = { q, result: { serials, ranges: L.intervals.length === 1 && L.intervals[0].from === L.intervals[0].to ? [] : ranges, more: nums.length > 50 } };
@@ -841,8 +848,9 @@ async function doImport(file) {
   if (r.date !== A.date && !confirm(`The workbook is for ${r.date} but the chosen day is ${A.date}. Continue anyway?`)) return;
   if (!confirm(msg)) return;
   // missing sheets typed in the Excel Boxes sheet (column I) for boxes that are already in the software
-  const missFix = (r.boxes || []).filter((b) => b.missing && haveBox.has(Number(b.box_no)) && !(A.boxes.find((x) => Number(x.box_no) === Number(b.box_no)) || {}).missing)
-    .map((b) => ({ box_no: Number(b.box_no), missing: b.missing }));
+  // (also damaged sheets, column J) – only filled where the software has nothing yet
+  const missFix = (r.boxes || []).filter((b) => haveBox.has(Number(b.box_no))).map((b) => { const o = A.boxes.find((x) => Number(x.box_no) === Number(b.box_no)) || {}; const p = { box_no: Number(b.box_no) };
+      if (b.missing && !o.missing) p.missing = b.missing; if (b.damaged && !o.damaged) p.damaged = b.damaged; return p; }).filter((p) => p.missing || p.damaged);
   if (missFix.length) await db.upsert("boxes", missFix);
   if (newBoxes.length || missFix.length) { if (newBoxes.length) await db.upsert("boxes", newBoxes); A.boxes = await db.select("boxes", {}, "box_no"); }
   if (r.qp.length) await db.upsert("qp_entries", r.qp.map((x) => ({ ...x, date: A.date })));
@@ -876,7 +884,7 @@ async function saveField(el) {
   if (t === "staff") A.staff = await db.select("staff", {}, "name");
   if (t === "boxes") { A.boxes = await db.select("boxes", {}, "box_no");
     const k0 = JSON.parse(el.dataset.k || "{}"), b0 = A.boxes.find((b) => b.box_no === k0.box_no);
-    if (f === "missing" && val && b0 && !b0.missing) toast("The missing serial was NOT saved: the database needs a one-time update – Supabase → SQL Editor → run supabase/update_18-12-2026.sql, then type it again.", true); }
+    if ((f === "missing" || f === "damaged") && val && b0 && !b0[f]) toast(`The ${f} serial was NOT saved: the database needs a one-time update – Supabase → SQL Editor → run supabase/update_20-12-2026.sql, then type it again.`, true); }
   await refresh();
 }
 const acts = {
@@ -965,6 +973,14 @@ const acts = {
   async doprint() { window.print(); },
   async closerep(el) { el.closest(".modal").remove(); },
   async xlsout() { await doExport(); },
+  async sumxls() {
+    toast("Preparing the Summary workbook (all days)… this takes a few seconds.");
+    const all = await loadAll();
+    const today = new Date().toLocaleDateString("en-GB").replace(/\//g, ".");
+    const out = await exportSummaryWorkbook(all, A.staff, "AUPB2_Summary.xlsx", `${(A.settings.centreName || "Exam Centre").replace(/[^A-Za-z0-9 ._-]/g, "")} Summary ${today}.xlsx`);
+    out.warn.forEach((w) => toast(w, true));
+    toast(`Summary workbook downloaded – ${out.days} exam day(s). Open it in Excel (it calculates when opened).`);
+  },
   async xlsin(el) { if (el.files[0]) await doImport(el.files[0]); el.value = ""; },
   async stab(el) { A.stab = el.dataset.tab; render(); },
   async staffq(el) { A.staffQ = el.value; render(); const i = document.querySelector('[data-act="staffq"]'); if (i) { i.focus(); i.setSelectionRange(i.value.length, i.value.length); } },

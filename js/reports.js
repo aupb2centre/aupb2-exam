@@ -1,6 +1,6 @@
 // AUPB2 – printable reports (HTML, print with the browser; A4, one shift per page)
-import { SHIFTS, SHIFT_NAME, SHIFT_TIME } from "./calc.js?v=18122026b";
-import { fmtIv } from "./serials.js?v=18122026b";
+import { SHIFTS, SHIFT_NAME, SHIFT_TIME } from "./calc.js?v=20122026";
+import { fmtIv } from "./serials.js?v=20122026";
 
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const v = (x) => (x === null || x === undefined ? "" : x);
@@ -91,7 +91,7 @@ export function invigilatorRecord(c) {
       const iss = (a.totalIssued || 0) + ((a.lists && a.lists.replacement.count) || 0) + ((a.lists && a.lists.ufm.count) || 0);
       // the series, and every sheet issued outside it: loose (separate) sheets, replacements and new sheets given to UFM students
       const L = a.lists || {};
-      const ser = [a.from ? `${a.from} – ${a.to}` : "", a.missingInSeries && a.missingInSeries.count ? `Missing in box (not given): ${listTxt(a.missingInSeries)}` : "", L.separate && L.separate.count ? `Loose: ${listTxt(L.separate)}` : "",
+      const ser = [a.from ? `${a.from} – ${a.to}` : "", a.missingInSeries && a.missingInSeries.count ? `Missing / damaged in box (not given): ${listTxt(a.missingInSeries)}` : "", L.separate && L.separate.count ? `Loose: ${listTxt(L.separate)}` : "",
         (L.replacementGiven || L.replacement || {}).count ? `Replacement: ${listTxt(L.replacementGiven || L.replacement)}` : "",
         (L.ufmGiven || L.ufm || {}).count ? `UFM new sheet: ${listTxt(L.ufmGiven || L.ufm)}` : ""].filter(Boolean).join("<br>");
       const floor = (c.rooms.find((r) => r.name === room) || {}).floor || "";
@@ -224,16 +224,17 @@ function _sumConsumption(A) {
   const rows = mk(SH(A)), all = mk(SHIFTS);
   const used = sum(rows.map((r) => r.used)), dmg = sum(rows.map((r) => r.dmg));
   // the stock left is always after ALL sessions (both shifts), also in a shift section
-  const usedAll = sum(all.map((r) => r.used)), dmgAll = sum(all.map((r) => r.dmg));
+  const boxDmg = sum(A.boxes.map((b) => b.damagedCount || 0));   // found damaged when the boxes were opened (never issued)
+  const usedAll = sum(all.map((r) => r.used)), dmgAll = sum(all.map((r) => r.dmg)) + boxDmg;
   const rem = (r) => [r.blank && `Unused (blank): ${r.blank}`, r.dmg && `Damaged/cancelled: ${r.dmg}`, r.repl && `Replacement issued: ${r.repl}`, r.ufm && `UFM/other use sheets: ${r.ufm}`,
-    r.absent && `Absent: ${r.absent}`, r.ufmCases && `UFM cases: ${r.ufmCases}`, r.sep && `Separate (non-series) sheets: ${r.sep}`, r.miss && `Missing in box (skipped in series): ${r.miss}`].filter(Boolean).join("; ");
+    r.absent && `Absent: ${r.absent}`, r.ufmCases && `UFM cases: ${r.ufmCases}`, r.sep && `Separate (non-series) sheets: ${r.sep}`, r.miss && `Missing / damaged in box (skipped in series): ${r.miss}`].filter(Boolean).join("; ");
   return `<h1>Amity University Punjab, Mohali</h1><h2>Performa For Daily Consumption of Answer-Books (36 Pages)</h2><div class="meta">Exam Centre: ${esc(A.s.centreName)} &nbsp; Examination:- ${esc(A.s.examName)}${shTag(A)}</div>
   <table><tr><th rowspan="2">Date</th><th rowspan="2">Session</th><th colspan="3">Answer-Books Received</th><th rowspan="2">No of candidates in the session</th><th rowspan="2">No. of Sheets Issued</th><th colspan="3">Answer-Books Consumed</th>
     <th rowspan="2">Balance / Damage / Missing if any</th><th rowspan="2">Signature of the Coordinator</th><th rowspan="2">Signature of the Centre Superintendent</th><th rowspan="2">Remarks</th></tr>
     <tr><th>No.</th><th>Serial From</th><th>To</th><th>No.</th><th>Serial From</th><th>To</th></tr>
   <tr>${td("Received")}${td("Lot")}${td(rec)}${td(minF)}${td(maxT)}<td colspan="9" class="c">NA</td></tr>
   ${rows.map((r) => `<tr>${td(r.date)}${td(r.sh)}<td></td><td></td><td></td>${td(r.cand)}${td(r.issued)}${td(r.used)}${td(r.from)}${td(r.to)}${td(r.blank + r.dmg)}<td></td><td></td>${td(rem(r), "")}</tr>`).join("")}
-  <tr class="tot"><td colspan="5">Total</td>${td(sum(rows.map((r) => r.cand)))}${td(sum(rows.map((r) => r.issued)))}${td(used)}<td></td><td></td>${td(sum(rows.map((r) => r.blank + r.dmg)))}<td colspan="3">${A.only ? `${SHIFT_NAME[A.only]} consumption = ${used}; remaining sheets after all sessions (both shifts) = ${rec - usedAll - dmgAll} + ${dmgAll} damaged` : `Total consumption = ${used}; remaining sheets = ${rec - used - dmg} + ${dmg} damaged`}</td></tr></table>
+  <tr class="tot"><td colspan="5">Total</td>${td(sum(rows.map((r) => r.cand)))}${td(sum(rows.map((r) => r.issued)))}${td(used)}<td></td><td></td>${td(sum(rows.map((r) => r.blank + r.dmg)))}<td colspan="3">${A.only ? `${SHIFT_NAME[A.only]} consumption = ${used}; remaining sheets after all sessions (both shifts) = ${rec - usedAll - dmgAll} + ${dmgAll} damaged` : `Total consumption = ${used}; remaining sheets = ${rec - used - dmg - boxDmg} + ${dmg + boxDmg} damaged${boxDmg ? ` (incl. ${boxDmg} found damaged in boxes)` : ""}`}</td></tr></table>
   <p class="note">Note- One copy of this performa duly filled in should be sent to the Controller of Examination at the end of examination. Balance and damaged sheets to be deposited to the Controller of Examination at the end of examination.</p>`;
 }
 export const sumConsumption = _sumConsumption;   // Summary (all days): both shifts together
@@ -252,9 +253,10 @@ export const sumIssueRegister = _sumIssueRegister;   // Summary (all days): both
 export function sumBoxes(A) {
   const B = A.boxes;
   return `${sheet(A.s, `Answer Sheet (OMR) Box Balance – ${esc(A.s.centreName)}`)}
-  <table><tr>${["Box No.", "Date Received", "Serial From", "Serial To", "Missing in box", "Sheets", "Issued (all days)", "Blank Returned", "Net Consumed", "Balance", "Check"].map(th).join("")}</tr>
-  ${B.map((b) => `<tr>${td("Box " + b.box_no)}${td(b.received_on)}${td(b.serial_from)}${td(b.serial_to)}${td(b.missing || "", "")}${td(b.sheets)}${td(b.issued)}${td(b.blank)}${td(b.net)}${td(b.balance)}${td(b.balance < 0 ? "Over-issued – check serials" : b.balance === 0 ? "Fully used" : "OK")}</tr>`).join("")}
-  <tr class="tot"><td colspan="5">Total (${B.length} boxes)</td>${["sheets", "issued", "blank", "net", "balance"].map((k) => td(sum(B.map((b) => b[k])))).join("")}<td></td></tr></table>`;
+  <table><tr>${["Box No.", "Date Received", "Serial From", "Serial To", "Missing in box", "Sheets", "Damaged in box", "Issued (all days)", "Blank Returned", "Net Consumed", "Balance (usable)", "Check"].map(th).join("")}</tr>
+  ${B.map((b) => `<tr>${td("Box " + b.box_no)}${td(b.received_on)}${td(b.serial_from)}${td(b.serial_to)}${td(b.missing || "", "")}${td(b.sheets)}${td(b.damaged ? `${b.damagedCount} (${b.damaged})` : "", "")}${td(b.issued)}${td(b.blank)}${td(b.net)}${td(b.balance)}${td(b.balance < 0 ? "Over-issued – check serials" : b.balance === 0 ? "Fully used" : "OK")}</tr>`).join("")}
+  <tr class="tot"><td colspan="5">Total (${B.length} boxes)</td>${["sheets", "damagedCount", "issued", "blank", "net", "balance"].map((k) => td(sum(B.map((b) => b[k] || 0)))).join("")}<td></td></tr></table>
+  ${sum(B.map((b) => b.damagedCount || 0)) ? `<p class="note">Damaged in box = sheets found damaged when the box was opened. They were never issued and are deposited with the damaged sheets to the Controller of Examination.</p>` : ""}`;
 }
 
 function _sumForwarding(A) {
